@@ -255,6 +255,30 @@ def main() -> int:
 
     check("plan validation", window_guard)
 
+    def window_setting():
+        start = date.today()
+        far = (start + timedelta(days=20)).isoformat()
+
+        call("PUT", "/api/settings", {"planning_days": 21})
+        meta = call("GET", "/api/meta")
+        expect(meta["planning_days"] == 21, meta)
+        plan = call("GET", "/api/plan")
+        expect(plan["end"] == far, f"end was {plan['end']}")
+        call("POST", "/api/plan", {"date": far, "recipe_id": created["id"]})
+
+        call("PUT", "/api/settings", {"planning_days": 6}, expect=400)
+        call("PUT", "/api/settings", {"planning_days": 22}, expect=400)
+        call("PUT", "/api/settings", {"planning_days": "soon"}, expect=400)
+
+        call("PUT", "/api/settings", {"planning_days": 14})
+        meta = call("GET", "/api/meta")
+        expect(meta["planning_days"] == 14, meta)
+        plan = call("GET", "/api/plan")
+        expect(plan["end"] == (start + timedelta(days=13)).isoformat(), plan["end"])
+        call("POST", "/api/plan", {"date": far, "recipe_id": created["id"]}, expect=400)
+
+    check("planning window is settable 7-21", window_setting)
+
     rule_state: dict = {}
 
     def weekly_default():

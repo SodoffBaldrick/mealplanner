@@ -42,6 +42,8 @@ from db import Store  # noqa: E402
 from tidy import clean_ingredient, clean_step, split_lines, tidy_text  # noqa: E402
 
 VERSION = "1.0.0"
+MIN_DAYS = 7
+MAX_DAYS = 21
 SESSION_COOKIE = "mp_session"
 SESSION_SECONDS = 30 * 24 * 3600
 PBKDF2_ROUNDS = 200_000
@@ -76,7 +78,8 @@ CONFIG_BODY = """
 host = "0.0.0.0"
 port = 9019
 
-# How far ahead you can plan, starting today.
+# How far ahead you can plan, starting today (7-21).
+# Also adjustable in Settings; the stored setting wins.
 planning_days = 14
 
 # Meal slots shown per day, in order. Dinner only by default.
@@ -121,7 +124,7 @@ class Config:
         self.database = str(values["database"])
         self.host = str(values["host"])
         self.port = int(values["port"])
-        self.planning_days = max(1, min(60, int(values["planning_days"])))
+        self.planning_days = max(MIN_DAYS, min(MAX_DAYS, int(values["planning_days"])))
         self.slots = [str(s).strip().lower() for s in values["slots"] if str(s).strip()]
         self.default_servings = int(values["default_servings"])
         self.backup_keep = max(1, min(90, int(values.get("backup_keep", 7))))
@@ -323,9 +326,26 @@ class App:
 
     # -- helpers ----------------------------------------------------------
 
+    # -- window -----------------------------------------------------------
+
+    @property
+    def planning_days(self) -> int:
+        """A setting beats the config file, so the window can change without a restart."""
+        stored = self.store.get_setting("planning_days")
+        if stored.isdigit():
+            return max(MIN_DAYS, min(MAX_DAYS, int(stored)))
+        return self.config.planning_days
+
+    def set_planning_days(self, days) -> int:
+        value = _as_int(days, "planning_days", MIN_DAYS)
+        if value is None or value > MAX_DAYS:
+            raise ApiError(400, f"planning_days must be between {MIN_DAYS} and {MAX_DAYS}")
+        self.store.set_setting("planning_days", str(value))
+        return value
+
     def window(self) -> tuple[date, date]:
         today = date.today()
-        return today, today + timedelta(days=self.config.planning_days - 1)
+        return today, today + timedelta(days=self.planning_days - 1)
 
     def _check_date(self, raw) -> str:
         try:
@@ -465,7 +485,9 @@ class App:
             "today": date.today().isoformat(),
             "window_start": start.isoformat(),
             "window_end": end.isoformat(),
-            "planning_days": self.config.planning_days,
+            "planning_days": self.planning_days,
+            "min_days": MIN_DAYS,
+            "max_days": MAX_DAYS,
             "slots": self.config.slots,
             "weekdays": list(WEEKDAY_NAMES),
             "default_servings": self.config.default_servings,
@@ -590,7 +612,7 @@ class App:
                 raise ApiError(400, "start must be an ISO date")
 
         raw_days = request.query.get("days", [""])[0]
-        span = int(raw_days) if str(raw_days).isdigit() else self.config.planning_days
+        span = int(raw_days) if str(raw_days).isdigit() else self.planning_days
         last = min(first + timedelta(days=max(1, span) - 1), end)
         first = max(first, start)
 
@@ -953,6 +975,7 @@ ROUTES: list[tuple[str, re.Pattern, str]] = [
     ("GET", re.compile(r"^/static/(?P<name>[A-Za-z0-9_.-]+)$"), "static"),
     ("GET", re.compile(r"^/api/health$"), "health"),
     ("GET", re.compile(r"^/api/meta$"), "meta"),
+    ("PUT", re.compile(r"^/api/settings$"), "settings_save"),
     ("GET", re.compile(r"^/api/auth/status$"), "auth_status"),
     ("POST", re.compile(r"^/api/auth/login$"), "auth_login"),
     ("POST", re.compile(r"^/api/auth/logout$"), "auth_logout"),
@@ -1228,6 +1251,10 @@ class Handler(BaseHTTPRequestHandler):
     def handle_meta(self, request):
         return self.app.get_meta(request)
 
+    def handle_settings_save(self, request):
+        days = self.app.set_planning_days(request.body.get("planning_days"))
+        return {"planning_days": days}
+
     def handle_recipes_list(self, request):
         return self.app.get_recipes(request)
 
@@ -1383,7 +1410,7 @@ def main() -> int:
     print(f"[mealplanner] database: {config.database}")
     print(f"[mealplanner] images:   {config.image_dir}")
     print(f"[mealplanner] backups:  {config.backup_dir} (keep {config.backup_keep})")
-    print(f"[mealplanner] plan:     {config.planning_days} days, slots: {', '.join(config.slots)}")
+    print(f"[mealplanner] plan:     {app.planning_days} days, slots: {', '.join(config.slots)}")
     try:
         server = Server((config.host, config.port), Handler)
     except OSError as exc:

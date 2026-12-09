@@ -114,6 +114,14 @@ function applyMeta() {
   if (!slotSelect.options.length) {
     meta.slots.forEach((slot) => slotSelect.append(option(slot, cap(slot))));
   }
+
+  const daysSelect = el('#planning-days');
+  if (!daysSelect.options.length) {
+    for (let count = meta.min_days; count <= meta.max_days; count += 1) {
+      daysSelect.append(option(String(count), `${count} days`));
+    }
+  }
+  daysSelect.value = String(meta.planning_days);
   el('#r-slot-field').hidden = meta.slots.length === 1;
   el('#rules-row').classList.toggle('three', meta.slots.length > 1);
   el('#rules-row').classList.toggle('two', meta.slots.length === 1);
@@ -625,8 +633,22 @@ function bindEvents() {
   el('#add-form').addEventListener('submit', submitRecipe);
   el('#rules-form').addEventListener('submit', submitRule);
 
-  el('#backup-now').addEventListener('click', async () => {
-    const message = el('#backup-msg');
+  el('#planning-days').addEventListener('change', async () => {
+    const message = el('#planning-msg');
+    const days = Number(el('#planning-days').value);
+    message.textContent = 'Saving…';
+    try {
+      const result = await api('PUT', '/api/settings', { planning_days: days });
+      await refresh();
+      message.textContent = `Showing ${result.planning_days} days.`;
+      toast(`Plan window: ${result.planning_days} days`);
+    } catch (err) {
+      message.textContent = err.message;
+      el('#planning-days').value = String(state.meta.planning_days);
+    }
+  });
+
+  el('#backup-now').addEventListener('click', async () => {    const message = el('#backup-msg');
     message.textContent = 'Writing…';
     try {
       const result = await api('POST', '/api/backup');

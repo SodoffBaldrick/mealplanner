@@ -3,7 +3,7 @@
 A two-week meal planner for a household. Recipes live in a single SQLite file,
 the photos next to it, and the whole thing runs in one small container.
 
-- **Plan** today plus the next 13 days, one dinner per day by default.
+- **Plan** today plus the next 13 days by default, adjustable from 7 to 21 in Settings.
 - **Weekly defaults** so Friday is always pizza.
 - **No meal / Out** as a real state, not an empty slot.
 - **Recipes** with ingredients, steps, portions, cook time, kcal per portion
@@ -97,7 +97,7 @@ python scripts/smoke.py http://127.0.0.1:9019   # against a running server
 | `database` | `/data/meals.db` in the container, `./data/meals.db` locally | SQLite file; photos are stored in `images/` beside it |
 | `host` | `0.0.0.0` | bind address |
 | `port` | `9019` | HTTP port |
-| `planning_days` | `14` | length of the planning window, counted from today |
+| `planning_days` | `14` | days to show, 7–21; a value set in Settings wins over this |
 | `slots` | `["dinner"]` | meals per day, in display order; add `"lunch"` etc. if you ever want them |
 | `default_servings` | `2` | portions assumed when a recipe does not say |
 | `backup_keep` | `7` | how many daily JSON backups to keep in `data/backups` |

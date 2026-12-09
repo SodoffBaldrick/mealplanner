@@ -149,6 +149,16 @@
           <summary id="settings-title">Settings</summary>
 
           <div class="setting">
+            <h3>Plan</h3>
+            <p class="hint">How many days to show, starting today.</p>
+            <label class="field">
+              <span>Days ahead</span>
+              <select id="planning-days"></select>
+            </label>
+            <p class="hint" id="planning-msg" role="status"></p>
+          </div>
+
+          <div class="setting">
             <h3>Backups</h3>
             <p class="hint">A JSON copy is written to <code>data/backups</code> once a day; the last <span id="backup-keep">7</span> are kept.</p>
             <div class="row wrap">
