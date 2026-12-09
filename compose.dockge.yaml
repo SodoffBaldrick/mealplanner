@@ -1,0 +1,22 @@
+# Meant for Dockge (or any host that pulls the published image).
+# Replace OWNER/REPO with your lowercase GitHub path, e.g. ghcr.io/andrew/mealplanner
+#
+# Paste this into Dockge as a new stack. Dockge keeps the stack in its own
+# folder, so ./data and ./config end up next to this file and survive updates.
+services:
+  mealplanner:
+    image: ghcr.io/OWNER/REPO:latest
+    container_name: mealplanner
+    restart: unless-stopped
+    ports:
+      - "9019:9019"
+    environment:
+      # Drives what "today" means for the two-week plan.
+      TZ: Europe/Berlin
+      # Owner of ./data and ./config on the host. Match your user's id:
+      #   id -u && id -g
+      PUID: "1000"
+      PGID: "1000"
+    volumes:
+      - ./data:/data
+      - ./config:/config

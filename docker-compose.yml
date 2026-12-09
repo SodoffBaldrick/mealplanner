@@ -1,0 +1,21 @@
+services:
+  meals:
+    build: .
+    image: mealplanner:local
+    container_name: mealplanner
+    restart: unless-stopped
+    ports:
+      # host:container - change the left side if 9019 is taken
+      - "9019:9019"
+    environment:
+      # The container's clock decides what "today" is. Set your zone.
+      TZ: Europe/Berlin
+      # Owner that ./data and ./config get on the host; the entrypoint adjusts
+      # them on start, so no manual chown is needed.
+      PUID: "1000"
+      PGID: "1000"
+    volumes:
+      # config.toml is created here on first start
+      - ./config:/config
+      # meals.db + images/ live here; this is your whole backup
+      - ./data:/data

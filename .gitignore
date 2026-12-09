@@ -1,0 +1,14 @@
+# local run output
+data/
+config/config.toml
+
+# python
+__pycache__/
+*.py[cod]
+.venv/
+
+# editors / os
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

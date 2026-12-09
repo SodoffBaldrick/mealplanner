@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Sign in · Meal Planner</title>
+  <meta name="theme-color" content="#f6f6f3" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#17181a" media="(prefers-color-scheme: dark)">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/favicon.ico">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body class="auth-page">
+  <main class="auth-card">
+    <h1><img class="mark" src="/icon-192.png" alt="" width="26" height="26">Meal Planner</h1>
+    <p class="sub">Enter the password for this planner.</p>
+    <form id="login-form" class="form" autocomplete="on">
+      <label class="field">
+        <span>Password</span>
+        <input id="password" type="password" autocomplete="current-password" required autofocus>
+      </label>
+      <button class="btn primary" type="submit">Sign in</button>
+      <p class="hint" id="message" role="status"></p>
+    </form>
+  </main>
+  <script src="/static/auth.js" defer></script>
+</body>
+</html>

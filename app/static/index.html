@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Meal Planner</title>
+  <meta name="description" content="Two-week meal plan and recipe box.">
+  <meta name="theme-color" content="#f6f6f3" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#17181a" media="(prefers-color-scheme: dark)">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Meals">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/favicon.ico">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+  <div class="page">
+    <header class="top">
+      <h1><img class="mark" src="/icon-192.png" alt="" width="26" height="26">Meal Planner</h1>
+      <p class="sub" id="range">Loading&hellip;</p>
+    </header>
+
+    <noscript>
+      <p class="note">This page needs JavaScript. The JSON API under <code>/api/</code> works without it.</p>
+    </noscript>
+
+    <main>
+      <section class="block" aria-labelledby="today-title" id="today-section" hidden>
+        <div class="block-head">
+          <h2 id="today-title">Today</h2>
+          <span class="muted small" id="today-date"></span>
+        </div>
+        <div class="today-card">
+          <div class="slots" id="today-slots"></div>
+        </div>
+      </section>
+
+      <section class="block" aria-labelledby="plan-title">
+        <div class="block-head">
+          <h2 id="plan-title">Coming up</h2>
+          <button class="btn small" id="jump-recipes" type="button">Recipes</button>
+        </div>
+        <div id="plan" class="plan"></div>
+
+        <details class="weekly">
+          <summary>Weekly defaults</summary>
+          <p class="hint">Fill a weekday automatically, for example pizza every Friday. A day you set by hand always wins.</p>
+          <form id="rules-form" class="form">
+            <div class="row three" id="rules-row">
+              <label class="field">
+                <span>Day</span>
+                <select id="r-weekday"></select>
+              </label>
+              <label class="field" id="r-slot-field">
+                <span>Meal</span>
+                <select id="r-slot"></select>
+              </label>
+              <label class="field">
+                <span>Recipe</span>
+                <select id="r-recipe"></select>
+              </label>
+            </div>
+            <div class="row">
+              <button class="btn" type="submit">Set default</button>
+            </div>
+          </form>
+          <ul class="rules" id="rules-list"></ul>
+          <p class="empty small" id="rules-empty" hidden>No weekly defaults yet.</p>
+        </details>
+      </section>
+
+      <section class="block" id="recipes" aria-labelledby="recipes-title">
+        <div class="block-head">
+          <h2 id="recipes-title">Recipes</h2>
+          <span class="muted small" id="recipe-count"></span>
+        </div>
+
+        <input class="search" id="search" type="search" placeholder="Search recipes" autocomplete="off" aria-label="Search recipes">
+
+        <div class="chips" id="chips">
+          <button class="chip" type="button" data-favorite="1" aria-pressed="false">Favourites</button>
+          <button class="chip" type="button" data-minutes="20" aria-pressed="false">20 min</button>
+          <button class="chip" type="button" data-minutes="30" aria-pressed="false">30 min</button>
+          <button class="chip" type="button" data-minutes="45" aria-pressed="false">45 min</button>
+        </div>
+
+        <details class="add" id="add-details">
+          <summary>Add a recipe</summary>
+          <form id="add-form" class="form">
+            <label class="field">
+              <span>Paste a recipe</span>
+              <textarea id="paste" rows="6" placeholder="Tomato soup&#10;&#10;Ingredients&#10;- 1 kg tomatoes&#10;- 1 onion&#10;&#10;Method&#10;1. Soften the onion.&#10;2. Add tomatoes and simmer for 20 minutes."></textarea>
+            </label>
+            <div class="row wrap">
+              <button class="btn" type="button" id="tidy">Tidy up</button>
+              <span class="hint" id="tidy-hint">Splits ingredients and steps, fixes units and capitals.</span>
+            </div>
+
+            <label class="field">
+              <span>Name</span>
+              <input id="f-name" type="text" placeholder="Tomato soup">
+            </label>
+
+            <div class="row three">
+              <label class="field">
+                <span>Portions</span>
+                <input id="f-portions" type="number" min="1" inputmode="numeric" placeholder="4">
+              </label>
+              <label class="field">
+                <span>Minutes</span>
+                <input id="f-minutes" type="number" min="0" inputmode="numeric" placeholder="25">
+              </label>
+              <label class="field">
+                <span>kcal / portion</span>
+                <input id="f-calories" type="number" min="0" inputmode="numeric" placeholder="180">
+              </label>
+            </div>
+
+            <p class="hint">Calories are optional. An agent can fill them in from the ingredients.</p>
+
+            <label class="field">
+              <span>Ingredients <em>one per line</em></span>
+              <textarea id="f-ingredients" rows="6"></textarea>
+            </label>
+
+            <label class="field">
+              <span>Steps <em>one per line</em></span>
+              <textarea id="f-steps" rows="6"></textarea>
+            </label>
+
+            <div class="row wrap">
+              <label class="check"><input type="checkbox" id="f-favorite"> Favourite</label>
+              <label class="check"><input type="checkbox" id="f-photo" checked> Fetch a photo</label>
+            </div>
+
+            <div class="row wrap">
+              <button class="btn primary" type="submit">Save recipe</button>
+              <span class="hint" id="save-hint"></span>
+            </div>
+          </form>
+        </details>
+
+        <ul class="recipes" id="recipes-list"></ul>
+        <p class="empty" id="recipes-empty" hidden>No recipes match.</p>
+      </section>
+      <section class="block" aria-labelledby="settings-title">
+        <details class="panel" id="settings">
+          <summary id="settings-title">Settings</summary>
+
+          <div class="setting">
+            <h3>Backups</h3>
+            <p class="hint">A JSON copy is written to <code>data/backups</code> once a day; the last <span id="backup-keep">7</span> are kept.</p>
+            <div class="row wrap">
+              <button class="btn small" type="button" id="backup-now">Back up now</button>
+              <span class="hint" id="backup-msg"></span>
+            </div>
+            <ul class="backups" id="backup-list"></ul>
+            <p class="hint" id="backup-empty" hidden>No backups yet.</p>
+          </div>
+
+          <div class="setting">
+            <h3>Import</h3>
+            <p class="hint">Restore a JSON export. Merging keeps what you have and adds missing recipes; replacing clears everything first. Photos are not in the file.</p>
+            <input type="file" id="import-file" accept="application/json,.json" aria-label="Backup file">
+            <label class="check"><input type="checkbox" id="import-replace"> Replace everything</label>
+            <div class="row wrap">
+              <button class="btn small" type="button" id="import">Import</button>
+              <span class="hint" id="import-msg"></span>
+            </div>
+          </div>
+
+          <div class="setting">
+            <h3>Password</h3>
+            <p class="hint" id="state-note">Checking&hellip;</p>
+            <form id="password-form" class="form" autocomplete="on">
+              <label class="field" id="current-field" hidden>
+                <span>Current password</span>
+                <input id="current" type="password" autocomplete="current-password">
+              </label>
+              <label class="field">
+                <span>New password</span>
+                <input id="new" type="password" autocomplete="new-password" minlength="4" required>
+              </label>
+              <label class="field">
+                <span>Repeat new password</span>
+                <input id="repeat" type="password" autocomplete="new-password" required>
+              </label>
+              <div class="row wrap">
+                <button class="btn primary" type="submit">Save password</button>
+                <button class="btn" type="button" id="remove" hidden>Remove password</button>
+                <button class="linkish" type="button" id="logout">Sign out</button>
+              </div>
+              <p class="hint" id="message" role="status"></p>
+            </form>
+          </div>
+        </details>
+      </section>
+    </main>
+
+    <footer class="foot">
+      <p>Export everything: <a href="/api/export.json" download>JSON</a> &middot; <a href="/api/export.md" download>Markdown</a></p>
+      <p id="auth-note" hidden>No password set.</p>
+      <p class="muted"><a href="#settings">Settings</a></p>
+      <p class="muted" id="agent-status">&nbsp;</p>
+    </footer>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+  <script src="/static/app.js" defer></script>
+  <script src="/static/auth.js" defer></script>
+</body>
+</html>
