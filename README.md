@@ -234,6 +234,9 @@ the page and pick one; from then on every page and every API call needs a sessio
   is not built to face the internet.
 - Photos come from Wikipedia/Wikimedia and are stored locally with credit and
   licence shown under the image. Fetching happens only when you ask for it.
+- The icon is `app/static/favicon.svg` (a bowl on the app's green);
+  `python scripts/make_icons.py` regenerates the PNG set from the same geometry,
+  with no browser or image library involved.
 - The plan is virtual: weekly defaults are merged in at read time, so changing a
   default changes every future matching weekday at once. A meal set by hand on a
   specific day always wins; `DELETE` that day and the default shows again.

@@ -4,6 +4,10 @@ FROM python:3.12-slim
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 
+# Stamped by CI so /api/health can tell you which commit is deployed.
+ARG GIT_SHA=dev
+ENV MEALPLANNER_BUILD=${GIT_SHA}
+
 # gosu lets the entrypoint fix volume ownership as root, then drop privileges.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends gosu \

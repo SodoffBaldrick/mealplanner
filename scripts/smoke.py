@@ -453,6 +453,10 @@ def main() -> int:
         expect("--accent" in css, "css not served")
         icon = call("GET", "/icon-192.png")
         expect(icon[:4] == b"\x89PNG", "icon is not a png")
+        favicon = call("GET", "/favicon.svg")
+        expect(favicon.startswith(b"<svg"), "favicon.svg not served")
+        small = call("GET", "/static/favicon-32.png")
+        expect(small[:4] == b"\x89PNG", "favicon-32.png not served")
         call("GET", "/api/recipes/999999", expect=404)
         call("GET", "/nope", expect=404)
 

@@ -42,6 +42,7 @@ from db import Store  # noqa: E402
 from tidy import clean_ingredient, clean_step, split_lines, tidy_text  # noqa: E402
 
 VERSION = "1.0.0"
+BUILD = (os.environ.get("MEALPLANNER_BUILD") or "dev").strip() or "dev"
 MIN_DAYS = 7
 MAX_DAYS = 21
 SESSION_COOKIE = "mp_session"
@@ -482,6 +483,7 @@ class App:
         start, end = self.window()
         return {
             "version": VERSION,
+            "build": BUILD,
             "today": date.today().isoformat(),
             "window_start": start.isoformat(),
             "window_end": end.isoformat(),
@@ -972,6 +974,7 @@ ROUTES: list[tuple[str, re.Pattern, str]] = [
     ("GET", re.compile(r"^/icon-(?P<size>\d+)\.png$"), "icon"),
     ("GET", re.compile(r"^/apple-touch-icon\.png$"), "apple_icon"),
     ("GET", re.compile(r"^/favicon\.ico$"), "favicon"),
+    ("GET", re.compile(r"^/favicon\.svg$"), "favicon_svg"),
     ("GET", re.compile(r"^/static/(?P<name>[A-Za-z0-9_.-]+)$"), "static"),
     ("GET", re.compile(r"^/api/health$"), "health"),
     ("GET", re.compile(r"^/api/meta$"), "meta"),
@@ -1038,13 +1041,25 @@ class Handler(BaseHTTPRequestHandler):
 
     def _file(self, path: Path, content_type: str | None = None, headers: dict | None = None) -> None:
         try:
+            stat = path.stat()
             data = path.read_bytes()
         except OSError:
             raise ApiError(404, "not found")
+
+        # Static files are sent with no-cache, but a validator keeps the header
+        # photo and the CSS from being re-downloaded on every page load.
+        etag = f'"{stat.st_mtime_ns:x}-{stat.st_size:x}"'
+        if self.headers.get("If-None-Match") == etag:
+            self.send_response(304)
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            return
+
         guessed = content_type or mimetypes.guess_type(path.name)[0] or "application/octet-stream"
         if guessed.startswith("text/") or guessed.endswith("javascript"):
             guessed += "; charset=utf-8"
-        self._send(200, data, guessed, headers or {})
+        self._send(200, data, guessed, {"ETag": etag, **(headers or {})})
 
     def _redirect(self, location: str, headers: dict | None = None) -> None:
         self._send(303, b"", "text/plain; charset=utf-8", {"Location": location, **(headers or {})})
@@ -1238,6 +1253,10 @@ class Handler(BaseHTTPRequestHandler):
         self._file(STATIC_DIR / "favicon.png", "image/png", {"Cache-Control": "max-age=86400"})
         return None
 
+    def handle_favicon_svg(self, request):
+        self._file(STATIC_DIR / "favicon.svg", "image/svg+xml", {"Cache-Control": "max-age=86400"})
+        return None
+
     def handle_static(self, request, name):
         path = (STATIC_DIR / name).resolve()
         if STATIC_DIR.resolve() not in path.parents:
@@ -1246,7 +1265,8 @@ class Handler(BaseHTTPRequestHandler):
         return None
 
     def handle_health(self, request):
-        return {"status": "ok", "version": VERSION, "database": self.app.config.database}
+        return {"status": "ok", "version": VERSION, "build": BUILD,
+                "database": self.app.config.database}
 
     def handle_meta(self, request):
         return self.app.get_meta(request)
