@@ -6,6 +6,9 @@ the photos next to it, and the whole thing runs in one small container.
 - **Plan** today plus the next 13 days by default, adjustable from 7 to 21 in Settings.
 - **Weekly defaults** so Friday is always pizza.
 - **No meal / Out** as a real state, not an empty slot.
+- **A second dish on any day** — a small **+** beside the day's dropdown when
+  you want burgers *and* wedges, or a different main per person. Most days just
+  show one.
 - **Recipes** with ingredients, steps, portions, cook time, kcal per portion
   (typed, or estimated by an agent and marked `est.`), a favourite flag and an
   optional Wikimedia photo.
@@ -106,9 +109,14 @@ Env overrides: `MEALPLANNER_DB`, `MEALPLANNER_HOST`, `MEALPLANNER_PORT`,
 `MEALPLANNER_PLANNING_DAYS`, `MEALPLANNER_CONFIG`. If you change `port`, serve
 the container on that port too (the healthcheck reads `MEALPLANNER_PORT`).
 
+One setting is live rather than file-based: **Settings → Plan → Days ahead**
+(7–21). It is stored in the database and wins over the config file; reducing it
+hides entries without deleting them. A second dish per day is added per day with
+the **+** button, not a global setting.
+
 ## Export, backup, import
 
-- `GET /api/export.json` — recipes, the effective plan, weekly defaults.
+- `GET /api/export.json` — recipes, explicit plan entries, weekly defaults.
 - `GET /api/export.md` — the same as readable Markdown.
 
 Both are linked at the bottom of the page.
@@ -190,11 +198,13 @@ neither exists; the JSON API is unaffected.
 | `GET` | `/api/recipes` | `?q=&max_minutes=&favorite=1&missing_calories=1` |
 | `POST` | `/api/recipes` | `{name?, text?, ingredients?, steps?, servings?, minutes?, calories?, calories_source?, favorite?}` |
 | `GET`/`PUT`/`DELETE` | `/api/recipes/{id}` | `PUT` merges only the keys you send |
-| `GET`/`POST`/`DELETE` | `/api/recipes/{id}/image` | `POST {query?}` fetches from Wikimedia |
+| `GET`/`POST`/`DELETE` | `/api/recipes/{id}/image` | `POST {query?}` fetches from Wikimedia, `POST {url}` downloads yours |
 | `POST` | `/api/recipes/tidy` | `{text}` → tidied preview |
+| `PUT` | `/api/settings` | `{planning_days}` (7–21) |
 | `GET` | `/api/plan` | `?start=&days=` |
-| `POST` | `/api/plan` | `{date, slot, recipe_id or recipe, kind?: "recipe"|"off", label?}` |
-| `DELETE` | `/api/plan/{date}/{slot}` | falls back to the weekly default if one exists |
+| `POST` | `/api/plan` | `{date, slot?, position?, recipe_id or recipe, kind?: "recipe"|"off", label?}` |
+| `DELETE` | `/api/plan/{date}/{slot}` | clear every dish in the slot |
+| `DELETE` | `/api/plan/{date}/{slot}/{position}` | clear one dish |
 | `DELETE` | `/api/plan/{date}` | clear a whole day |
 | `GET` | `/api/recurring` | weekly defaults |
 | `PUT`/`DELETE` | `/api/recurring/{weekday}/{slot}` | `{recipe_id or recipe, kind?, label?}` |
@@ -225,6 +235,9 @@ the page and pick one; from then on every page and every API call needs a sessio
   you think that has happened.
 - Wrong passwords are throttled: 5 failures per address in 5 minutes, then a wait.
 - "Remove password" on the same page reopens the planner.
+- Forgot it? Stop the app and clear the row with any SQLite tool:
+  `delete from settings where key = 'password_hash';` (the database file is
+  `data/meals.db`). The planner reopens and you can set a new one.
 - WebMCP tools run in the page, so they work while you are signed in and return
   `401` once the session ends.
 
@@ -233,10 +246,21 @@ the page and pick one; from then on every page and every API call needs a sessio
 - Keep it on your own network. One password is a door, not a security model; it
   is not built to face the internet.
 - Photos come from Wikipedia/Wikimedia and are stored locally with credit and
-  licence shown under the image. Fetching happens only when you ask for it.
+  licence shown under the image. You can also point a recipe at your own image
+  URL (add form → untick "Fetch a photo", or "From URL" on an existing recipe);
+  the file is downloaded and kept locally, so the source can go away.
 - The icon is `app/static/favicon.svg` (a bowl on the app's green);
   `python scripts/make_icons.py` regenerates the PNG set from the same geometry,
   with no browser or image library involved.
 - The plan is virtual: weekly defaults are merged in at read time, so changing a
   default changes every future matching weekday at once. A meal set by hand on a
   specific day always wins; `DELETE` that day and the default shows again.
+
+## License
+
+MIT — see [LICENSE](LICENSE). Do what you like with it, keep the copyright
+notice.
+
+No third-party code is bundled: the app is Python standard library and plain
+JavaScript. Recipe photos are fetched at runtime from Wikimedia (or a URL you
+give it) and are credited next to the image.

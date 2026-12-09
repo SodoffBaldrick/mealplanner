@@ -34,8 +34,10 @@
           <h2 id="today-title">Today</h2>
           <span class="muted small" id="today-date"></span>
         </div>
-        <div class="today-card">
-          <div class="slots" id="today-slots"></div>
+        <div class="day-row" id="today-body">
+          <div class="today-card">
+            <div class="slots" id="today-slots"></div>
+          </div>
         </div>
       </section>
 
@@ -136,6 +138,11 @@
               <label class="check"><input type="checkbox" id="f-favorite"> Favourite</label>
               <label class="check"><input type="checkbox" id="f-photo" checked> Fetch a photo</label>
             </div>
+
+            <label class="field" id="photo-url-field" hidden>
+              <span>Photo URL <em>used when not fetching</em></span>
+              <input id="f-photo-url" type="url" inputmode="url" placeholder="https://example.com/pizza.jpg">
+            </label>
 
             <div class="row wrap">
               <button class="btn primary" type="submit">Save recipe</button>

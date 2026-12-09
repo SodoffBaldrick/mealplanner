@@ -34,12 +34,13 @@ CREATE TABLE IF NOT EXISTS recipes (
 CREATE TABLE IF NOT EXISTS plan_entries (
     date       TEXT    NOT NULL,
     slot       TEXT    NOT NULL,
+    position   INTEGER NOT NULL DEFAULT 0,
     kind       TEXT    NOT NULL DEFAULT 'recipe',
     recipe_id  INTEGER REFERENCES recipes(id) ON DELETE CASCADE,
     label      TEXT    NOT NULL DEFAULT '',
     servings   INTEGER,
     updated_at TEXT    NOT NULL,
-    PRIMARY KEY (date, slot)
+    PRIMARY KEY (date, slot, position)
 );
 
 CREATE TABLE IF NOT EXISTS recurring (
@@ -133,15 +134,40 @@ class Store:
                 CREATE TABLE plan_entries (
                     date       TEXT    NOT NULL,
                     slot       TEXT    NOT NULL,
+                    position   INTEGER NOT NULL DEFAULT 0,
                     kind       TEXT    NOT NULL DEFAULT 'recipe',
                     recipe_id  INTEGER REFERENCES recipes(id) ON DELETE CASCADE,
                     label      TEXT    NOT NULL DEFAULT '',
                     servings   INTEGER,
                     updated_at TEXT    NOT NULL,
-                    PRIMARY KEY (date, slot)
+                    PRIMARY KEY (date, slot, position)
                 );
-                INSERT INTO plan_entries (date, slot, kind, recipe_id, servings, updated_at)
-                    SELECT date, slot, 'recipe', recipe_id, servings, updated_at
+                INSERT INTO plan_entries (date, slot, position, kind, recipe_id, servings, updated_at)
+                    SELECT date, slot, 0, 'recipe', recipe_id, servings, updated_at
+                    FROM plan_entries_old;
+                DROP TABLE plan_entries_old;
+                """
+            )
+
+        plan_columns = _columns(conn, "plan_entries")
+        if plan_columns and "position" not in plan_columns:
+            conn.executescript(
+                """
+                ALTER TABLE plan_entries RENAME TO plan_entries_old;
+                CREATE TABLE plan_entries (
+                    date       TEXT    NOT NULL,
+                    slot       TEXT    NOT NULL,
+                    position   INTEGER NOT NULL DEFAULT 0,
+                    kind       TEXT    NOT NULL DEFAULT 'recipe',
+                    recipe_id  INTEGER REFERENCES recipes(id) ON DELETE CASCADE,
+                    label      TEXT    NOT NULL DEFAULT '',
+                    servings   INTEGER,
+                    updated_at TEXT    NOT NULL,
+                    PRIMARY KEY (date, slot, position)
+                );
+                INSERT INTO plan_entries
+                    (date, slot, position, kind, recipe_id, label, servings, updated_at)
+                    SELECT date, slot, 0, kind, recipe_id, label, servings, updated_at
                     FROM plan_entries_old;
                 DROP TABLE plan_entries_old;
                 """
@@ -319,11 +345,11 @@ class Store:
     def list_plan(self, start: str, end: str) -> list[dict]:
         with self.session() as conn:
             rows = conn.execute(
-                "SELECT p.date, p.slot, p.kind, p.recipe_id, p.label, p.servings,"
+                "SELECT p.date, p.slot, p.position, p.kind, p.recipe_id, p.label, p.servings,"
                 "       r.name AS recipe_name"
                 " FROM plan_entries p LEFT JOIN recipes r ON r.id = p.recipe_id"
                 " WHERE p.date BETWEEN ? AND ?"
-                " ORDER BY p.date, p.slot",
+                " ORDER BY p.date, p.slot, p.position",
                 (start, end),
             ).fetchall()
         return [dict(row) for row in rows]
@@ -338,14 +364,28 @@ class Store:
             ).fetchall()
         return [dict(row) for row in rows]
 
-    def get_recurring(self, weekday: int, slot: str) -> dict | None:
+    def export_plan(self) -> list[dict]:
+        """Every explicit plan row, for backups: no date window, no rules."""
         with self.session() as conn:
-            row = conn.execute(
-                "SELECT weekday, slot, kind, recipe_id, label, servings"
-                " FROM recurring WHERE weekday = ? AND slot = ?",
-                (weekday, slot),
-            ).fetchone()
-        return dict(row) if row else None
+            rows = conn.execute(
+                "SELECT p.date, p.slot, p.position, p.kind, p.recipe_id, p.label,"
+                "       p.servings, r.name AS recipe_name"
+                " FROM plan_entries p LEFT JOIN recipes r ON r.id = p.recipe_id"
+                " ORDER BY p.date, p.slot, p.position"
+            ).fetchall()
+        return [
+            {
+                "date": row["date"],
+                "slot": row["slot"],
+                "position": row["position"],
+                "kind": row["kind"],
+                "recipe_id": row["recipe_id"],
+                "recipe": row["recipe_name"] or "",
+                "label": row["label"],
+                "servings": row["servings"],
+            }
+            for row in rows
+        ]
 
     def set_recurring(
         self,
@@ -377,10 +417,13 @@ class Store:
         return cursor.rowcount > 0
 
     def resolved_plan(
-        self, start: str, end: str, slots: list[str]
+        self, start: str, end: str, slots: list[str], positions: int = 2
     ) -> list[dict]:
-        """Explicit day entries, with weekly defaults filling the gaps."""
-        explicit = {(row["date"], row["slot"]): row for row in self.list_plan(start, end)}
+        """Explicit day entries, with weekly defaults filling the first dish."""
+        explicit = {
+            (row["date"], row["slot"], row["position"]): row
+            for row in self.list_plan(start, end)
+        }
         recurring_rows = self.list_recurring()
         rules = {(row["weekday"], row["slot"]): row for row in recurring_rows}
         has_rule = {(row["weekday"], row["slot"]) for row in recurring_rows}
@@ -392,40 +435,45 @@ class Store:
         while cursor <= last:
             iso = cursor.isoformat()
             for slot in slots:
-                explicit_row = explicit.get((iso, slot))
-                if explicit_row:
-                    entry = dict(explicit_row, source="plan")
-                else:
-                    rule = rules.get((cursor.weekday(), slot))
-                    if not rule:
+                for position in range(max(1, positions)):
+                    explicit_row = explicit.get((iso, slot, position))
+                    if explicit_row:
+                        entry = dict(explicit_row, source="plan")
+                    elif position == 0 and (cursor.weekday(), slot) in rules:
+                        rule = rules[(cursor.weekday(), slot)]
+                        entry = {
+                            "date": iso,
+                            "slot": slot,
+                            "position": 0,
+                            "kind": rule["kind"],
+                            "recipe_id": rule["recipe_id"],
+                            "recipe_name": rule["recipe_name"],
+                            "label": rule["label"],
+                            "servings": rule["servings"],
+                            "source": "recurring",
+                        }
+                    else:
                         continue
-                    entry = {
-                        "date": iso,
-                        "slot": slot,
-                        "kind": rule["kind"],
-                        "recipe_id": rule["recipe_id"],
-                        "recipe_name": rule["recipe_name"],
-                        "label": rule["label"],
-                        "servings": rule["servings"],
-                        "source": "recurring",
-                    }
-                entry["has_rule"] = (cursor.weekday(), slot) in has_rule
-                entries.append(entry)
+                    entry["has_rule"] = (cursor.weekday(), slot) in has_rule
+                    entries.append(entry)
             cursor += timedelta(days=1)
         return entries
 
-    def all_planned(self, start: str, end: str, slots: list[str]) -> list[dict]:
+    def all_planned(
+        self, start: str, end: str, slots: list[str], positions: int = 2
+    ) -> list[dict]:
         return [
             {
                 "date": entry["date"],
                 "slot": entry["slot"],
+                "position": entry["position"],
                 "kind": entry["kind"],
                 "recipe": entry.get("recipe_name") or "",
                 "label": entry["label"],
                 "servings": entry["servings"],
                 "source": entry["source"],
             }
-            for entry in self.resolved_plan(start, end, slots)
+            for entry in self.resolved_plan(start, end, slots, positions)
         ]
 
     def assign(
@@ -436,24 +484,34 @@ class Store:
         recipe_id: int | None,
         label: str,
         servings: int | None,
+        position: int = 0,
     ) -> dict:
         with self.session() as conn:
             conn.execute(
-                "INSERT INTO plan_entries (date, slot, kind, recipe_id, label, servings, updated_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?)"
-                " ON CONFLICT (date, slot) DO UPDATE SET"
+                "INSERT INTO plan_entries"
+                " (date, slot, position, kind, recipe_id, label, servings, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+                " ON CONFLICT (date, slot, position) DO UPDATE SET"
                 " kind = excluded.kind, recipe_id = excluded.recipe_id,"
                 " label = excluded.label, servings = excluded.servings,"
                 " updated_at = excluded.updated_at",
-                (day, slot, kind, recipe_id, label, servings, utc_now()),
+                (day, slot, position, kind, recipe_id, label, servings, utc_now()),
             )
-        return {"date": day, "slot": slot, "kind": kind,
+        return {"date": day, "slot": slot, "position": position, "kind": kind,
                 "recipe_id": recipe_id, "label": label, "servings": servings, "source": "plan"}
 
     def clear(self, day: str, slot: str) -> bool:
         with self.session() as conn:
             cursor = conn.execute(
                 "DELETE FROM plan_entries WHERE date = ? AND slot = ?", (day, slot)
+            )
+        return cursor.rowcount > 0
+
+    def clear_position(self, day: str, slot: str, position: int) -> bool:
+        with self.session() as conn:
+            cursor = conn.execute(
+                "DELETE FROM plan_entries WHERE date = ? AND slot = ? AND position = ?",
+                (day, slot, position),
             )
         return cursor.rowcount > 0
 

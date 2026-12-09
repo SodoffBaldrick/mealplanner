@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import pathlib
 import sys
 import time
 import urllib.error
@@ -156,6 +157,7 @@ def main() -> int:
         )
         expect(response["recipe"]["servings"] == 2, "default servings not applied")
         created["toast"] = response["recipe"]["name"]
+        created["toast_id"] = response["recipe"]["id"]
 
     check("create minimal recipe + defaults", create_minimal)
 
@@ -279,6 +281,24 @@ def main() -> int:
 
     check("planning window is settable 7-21", window_setting)
 
+    def export_keeps_out_of_window():
+        start = date.today()
+        far = (start + timedelta(days=10)).isoformat()
+
+        call("POST", "/api/plan", {"date": far, "recipe_id": created["id"]})
+        call("PUT", "/api/settings", {"planning_days": 7})
+
+        data = call("GET", "/api/export.json")
+        expect(any(entry["date"] == far for entry in data["plan"]),
+               "export dropped a day outside the visible window")
+        expect(all("source" not in entry for entry in data["plan"]),
+               "export should hold explicit entries, not the resolved view")
+
+        call("PUT", "/api/settings", {"planning_days": 14})
+        call("DELETE", f"/api/plan/{far}")
+
+    check("export keeps days outside the window", export_keeps_out_of_window)
+
     rule_state: dict = {}
 
     def weekly_default():
@@ -332,6 +352,48 @@ def main() -> int:
 
     check("clear a whole day", clear_day)
 
+    def two_dishes():
+        today = meta_box["today"]
+        expect(meta_box["max_meals"] == 2, "max_meals missing from meta")
+
+        call("POST", "/api/plan", {"date": today, "recipe_id": created["id"]})
+        call("POST", "/api/plan", {"date": today, "position": 1, "recipe_id": created["toast_id"]})
+        entries = [e for e in call("GET", "/api/plan")["entries"] if e["date"] == today]
+        expect(len(entries) == 2, entries)
+        expect({e["position"] for e in entries} == {0, 1}, entries)
+        expect(entries[0]["recipe_name"] == "Tomato soup", entries)
+
+        call("POST", "/api/plan", {"date": today, "position": 2, "recipe_id": created["id"]}, expect=400)
+
+        # dishes clear independently
+        call("DELETE", f"/api/plan/{today}/dinner/1")
+        entries = [e for e in call("GET", "/api/plan")["entries"] if e["date"] == today]
+        expect(len(entries) == 1 and entries[0]["position"] == 0, entries)
+
+        call("POST", "/api/plan", {"date": today, "position": 1, "recipe_id": created["toast_id"]})
+        call("DELETE", f"/api/plan/{today}/dinner/0")
+        entries = [e for e in call("GET", "/api/plan")["entries"] if e["date"] == today]
+        expect(len(entries) == 1 and entries[0]["position"] == 1, entries)
+
+        # and the whole slot still clears at once
+        call("DELETE", f"/api/plan/{today}/dinner")
+        expect(not [e for e in call("GET", "/api/plan")["entries"] if e["date"] == today], "slot not cleared")
+
+    check("a second dish on one day", two_dishes)
+
+    def image_from_url():
+        url = BASE + "/static/header.webp"
+        image = call("POST", f"/api/recipes/{created['id']}/image", {"url": url})["recipe"]["image"]
+        expect(image and image["source"] == url, image)
+        with urllib.request.urlopen(BASE + image["url"]) as response:
+            expect(response.read(4) == b"RIFF", "stored file is not the webp we asked for")
+
+        call("POST", f"/api/recipes/{created['id']}/image", {"url": "ftp://example.com/x.png"}, expect=400)
+        call("POST", f"/api/recipes/{created['id']}/image", {"url": BASE + "/api/health"}, expect=502)
+        call("DELETE", f"/api/recipes/{created['id']}/image")
+
+    check("photo from a manual URL", image_from_url)
+
     def image():
         result = call("POST", f"/api/recipes/{created['id']}/image", {"query": "tomato soup"})
         recipe = result["recipe"]
@@ -345,7 +407,7 @@ def main() -> int:
             expect(response.headers["Content-Type"].startswith("image/"), response.headers["Content-Type"])
         expect(len(payload) > 5000, f"image too small: {len(payload)}")
         for name in ("icon-192.png", "icon-512.png"):
-            expect((__import__("pathlib").Path(__file__).parent.parent / "app" / "static" / name).exists(), name)
+            expect((pathlib.Path(__file__).parent.parent / "app" / "static" / name).exists(), name)
 
     def remove_image():
         recipe = call("DELETE", f"/api/recipes/{created['id']}/image")["recipe"]

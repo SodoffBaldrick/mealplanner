@@ -13,6 +13,7 @@ const state = {
   rules: [],
   filters: { q: '', favorite: false, minutes: null },
   expanded: new Set(),
+  extra: new Set(),
 };
 
 /* ----------------------------------------------------------- utilities */
@@ -132,10 +133,14 @@ function applyMeta() {
 
 /* ----------------------------------------------------------------- plan */
 
+function maxMeals() {
+  return (state.meta && state.meta.max_meals) || 2;
+}
+
 function entryMap() {
   const map = new Map();
   for (const entry of state.plan ? state.plan.entries : []) {
-    map.set(`${entry.date}|${entry.slot}`, entry);
+    map.set(`${entry.date}|${entry.slot}|${entry.position || 0}`, entry);
   }
   return map;
 }
@@ -151,9 +156,13 @@ function weeklyPill() {
   );
 }
 
-function slotControl(day, slot, entry, showLabel = true) {
-  const wrap = h('label', { class: 'slot' });
+function slotControl(day, slot, position, entry, options = {}) {
+  const { showLabel = true, canAdd = false, canRemove = false } = options;
+  const key = `${day}|${slot}`;
+
+  const wrap = h('div', { class: 'slot' });
   if (!showLabel) wrap.classList.add('single');
+  if (canAdd || canRemove) wrap.classList.add('has-action');
   if (!entry) wrap.classList.add('is-empty');
   if (entry && entry.kind === 'off') wrap.classList.add('is-off');
 
@@ -162,11 +171,16 @@ function slotControl(day, slot, entry, showLabel = true) {
     name.append(weeklyPill());
   }
 
-  const select = h('select', { 'aria-label': `${showLabel ? `${cap(slot)} on ` : ''}${day}` });
+  const where = showLabel ? `${cap(slot)}${position ? ' (second)' : ''} on ` : '';
+  const select = h('select', { 'aria-label': `${where}${day}` });
   select.dataset.date = day;
   select.dataset.slot = slot;
+  select.dataset.position = String(position);
 
-  select.append(option('', entry ? '— not planned —' : '— add —'));
+  const empty = position
+    ? (entry ? '— not planned —' : '— second dish —')
+    : (entry ? '— not planned —' : '— add —');
+  select.append(option('', empty));
   select.append(option('off', 'No meal'));
   select.append(option('off:Out', 'Out'));
   for (const recipe of state.recipes) select.append(option(String(recipe.id), recipe.name));
@@ -188,31 +202,94 @@ function slotControl(day, slot, entry, showLabel = true) {
 
   if (showLabel) wrap.append(name);
   wrap.append(select);
+
+  if (canAdd) {
+    const add = h('button', {
+      type: 'button',
+      class: 'slot-action',
+      title: 'Add a second dish for this day',
+      'aria-label': 'Add a second dish for this day',
+    }, '+');
+    add.addEventListener('click', () => {
+      state.extra.add(key);
+      renderToday();
+      renderPlan();
+    });
+    wrap.append(add);
+  }
+
+  if (canRemove) {
+    const remove = h('button', {
+      type: 'button',
+      class: 'slot-action',
+      title: 'Remove the second dish',
+      'aria-label': 'Remove the second dish',
+    }, '×');
+    remove.addEventListener('click', () => removeSecondDish(day, slot));
+    wrap.append(remove);
+  }
+
   return wrap;
+}
+
+async function removeSecondDish(day, slot) {
+  state.extra.delete(`${day}|${slot}`);
+  try {
+    await api('DELETE', `/api/plan/${day}/${slot}/1`);
+  } catch (err) {
+    if (!/nothing planned/i.test(err.message)) {
+      toast(err.message);
+      return;
+    }
+  }
+  await refresh();
 }
 
 async function onSlotChange(event) {
   const select = event.currentTarget;
   const day = select.dataset.date;
   const slot = select.dataset.slot;
+  const position = Number(select.dataset.position || 0);
   const value = select.value;
   select.disabled = true;
 
   try {
     if (value === '') {
-      try { await api('DELETE', `/api/plan/${day}/${slot}`); }
+      if (position === 1) state.extra.delete(`${day}|${slot}`);
+      try { await api('DELETE', `/api/plan/${day}/${slot}/${position}`); }
       catch (err) { if (!/nothing planned/i.test(err.message)) throw err; }
     } else if (value === 'off') {
-      await api('POST', '/api/plan', { date: day, slot, kind: 'off', label: 'No meal' });
+      await api('POST', '/api/plan', { date: day, slot, position, kind: 'off', label: 'No meal' });
     } else if (value.startsWith('off:')) {
-      await api('POST', '/api/plan', { date: day, slot, kind: 'off', label: value.slice(4) });
+      await api('POST', '/api/plan', { date: day, slot, position, kind: 'off', label: value.slice(4) });
     } else {
-      await api('POST', '/api/plan', { date: day, slot, recipe_id: Number(value) });
+      await api('POST', '/api/plan', { date: day, slot, position, recipe_id: Number(value) });
     }
     await refresh();
   } catch (err) {
     toast(err.message);
     select.disabled = false;
+  }
+}
+
+function appendSlots(container, day, slots, entries, showLabel) {
+  for (const slot of slots) {
+    const key = `${day}|${slot}`;
+    const first = entries.get(`${key}|0`);
+    const second = entries.get(`${key}|1`);
+    const expanded = state.extra.has(key);
+
+    container.append(slotControl(day, slot, 0, first, {
+      showLabel,
+      canAdd: !second && !expanded,
+    }));
+
+    if (second || expanded) {
+      container.append(slotControl(day, slot, 1, second, {
+        showLabel,
+        canRemove: true,
+      }));
+    }
   }
 }
 
@@ -224,9 +301,12 @@ function renderToday() {
   const today = state.meta.today;
   const labelled = state.meta.slots.length > 1;
   container.style.setProperty('--slots', String(state.meta.slots.length));
-  for (const slot of state.meta.slots) {
-    container.append(slotControl(today, slot, entries.get(`${today}|${slot}`), labelled));
-  }
+  appendSlots(container, today, state.meta.slots, entries, labelled);
+
+  const body = el('#today-body');
+  for (const stale of body.querySelectorAll('.day-photo, .day-photos')) stale.remove();
+  const photo = dayPhoto(today, entries);
+  if (photo) body.prepend(photo);
 }
 
 function renderPlan() {
@@ -255,12 +335,14 @@ function renderPlan() {
     let kcal = 0;
     let recurring = false;
     for (const slot of state.meta.slots) {
-      const entry = entries.get(`${date}|${slot}`);
-      if (!entry) continue;
-      if (entry.source === 'recurring') recurring = true;
-      if (entry.kind === 'recipe' && entry.recipe_id) {
-        const recipe = recipeById(entry.recipe_id);
-        if (recipe && recipe.calories) kcal += recipe.calories;
+      for (let position = 0; position < maxMeals(); position += 1) {
+        const entry = entries.get(`${date}|${slot}|${position}`);
+        if (!entry) continue;
+        if (entry.source === 'recurring') recurring = true;
+        if (entry.kind === 'recipe' && entry.recipe_id) {
+          const recipe = recipeById(entry.recipe_id);
+          if (recipe && recipe.calories) kcal += recipe.calories;
+        }
       }
     }
     // With one slot per day the marker belongs in the header, not next to a label.
@@ -269,13 +351,38 @@ function renderPlan() {
 
     const slots = h('div', { class: 'slots' });
     slots.style.setProperty('--slots', String(state.meta.slots.length));
-    for (const slot of state.meta.slots) {
-      slots.append(slotControl(date, slot, entries.get(`${date}|${slot}`), !single));
-    }
+    appendSlots(slots, date, state.meta.slots, entries, !single);
 
-    container.append(h('article', { class: `day${date === today ? ' today' : ''}` }, header, slots));
+    const article = h('article', { class: `day${date === today ? ' today' : ''}` }, header, slots);
+    const photo = dayPhoto(date, entries);
+    container.append(photo ? h('div', { class: 'day-row' }, photo, article) : article);
     cursor = new Date(cursor.getFullYear(), cursor.getMonth(), cursor.getDate() + 1);
   }
+}
+
+function maxMeals() {
+  return (state.meta && state.meta.max_meals) || 2;
+}
+
+function dayPhoto(date, entries) {
+  const photos = [];
+  for (const slot of state.meta.slots) {
+    for (let position = 0; position < maxMeals(); position += 1) {
+      const entry = entries.get(`${date}|${slot}|${position}`);
+      if (!entry || entry.kind !== 'recipe' || !entry.recipe_id) continue;
+      const recipe = recipeById(entry.recipe_id);
+      if (!recipe || !recipe.image) continue;
+      photos.push(h('img', {
+        class: 'day-photo',
+        src: recipe.image.url,
+        alt: '',
+        loading: 'lazy',
+        onerror: (event) => event.currentTarget.remove(),
+      }));
+    }
+  }
+  if (!photos.length) return null;
+  return photos.length === 1 ? photos[0] : h('div', { class: 'day-photos' }, photos);
 }
 
 /* -------------------------------------------------------------- recipes */
@@ -386,6 +493,21 @@ function recipeBody(recipe) {
     }
   });
   actions.append(photoBtn);
+
+  const urlBtn = h('button', { type: 'button', class: 'btn small' }, 'From URL');
+  urlBtn.addEventListener('click', async () => {
+    const url = prompt('Image URL (http or https)');
+    if (!url) return;
+    try {
+      const result = await api('POST', `/api/recipes/${recipe.id}/image`, { url: url.trim() });
+      Object.assign(recipe, result.recipe);
+      renderRecipes();
+      toast('Photo saved');
+    } catch (err) {
+      toast(err.message);
+    }
+  });
+  actions.append(urlBtn);
 
   if (recipe.image) {
     const removePhoto = h('button', { type: 'button', class: 'btn small' }, 'Remove photo');
@@ -573,15 +695,23 @@ async function submitRecipe(event) {
   try {
     const created = (await api('POST', '/api/recipes', body)).recipe;
     let photoNote = '';
+    const photoUrl = el('#f-photo-url').value.trim();
     if (el('#f-photo').checked) {
       try {
         await api('POST', `/api/recipes/${created.id}/image`, {});
       } catch {
         photoNote = ' (no photo found)';
       }
+    } else if (photoUrl) {
+      try {
+        await api('POST', `/api/recipes/${created.id}/image`, { url: photoUrl });
+      } catch {
+        photoNote = ' (photo URL failed)';
+      }
     }
 
     event.target.reset();
+    el('#photo-url-field').hidden = true;
     el('#add-details').open = false;
     hint.textContent = '';
     await refresh();
@@ -647,6 +777,11 @@ function bindEvents() {
       el('#planning-days').value = String(state.meta.planning_days);
     }
   });
+
+  const photoToggle = el('#f-photo');
+  const syncPhotoUrl = () => { el('#photo-url-field').hidden = photoToggle.checked; };
+  photoToggle.addEventListener('change', syncPhotoUrl);
+  syncPhotoUrl();
 
   el('#backup-now').addEventListener('click', async () => {    const message = el('#backup-msg');
     message.textContent = 'Writing…';
@@ -936,12 +1071,13 @@ function buildTools() {
     {
       name: 'assignRecipeToDay',
       title: 'Plan a recipe',
-      description: `Put a recipe on a day and slot. Overrides any weekly default for that day. Slots: ${slots}. ${window}`,
+      description: `Put a recipe on a day and slot. Overrides any weekly default for that day. When the planner is set to two meals a day, pass position 1 to add a second dish (e.g. burgers plus wedges). Slots: ${slots}. ${window}`,
       inputSchema: {
         type: 'object',
         properties: {
           date: { type: 'string', description: 'ISO date YYYY-MM-DD' },
           slot: { type: 'string', description: `One of: ${slots}` },
+          position: { type: 'integer', description: '0 for the first dish, 1 for the second (default 0)' },
           recipeId: { type: 'integer' },
           recipeName: { type: 'string', description: 'Use instead of recipeId' },
           portions: { type: 'integer', description: 'Optional, defaults to the recipe portions' },
@@ -950,9 +1086,11 @@ function buildTools() {
         additionalProperties: false,
       },
       readOnly: false,
-      execute: ({ date, slot = defaultSlot(), recipeId, recipeName, portions }) => run(async () => {
+      execute: ({ date, slot = defaultSlot(), position = 0, recipeId, recipeName, portions }) => run(async () => {
         const id = await resolveRecipeId({ recipeId, recipeName });
-        const result = await api('POST', '/api/plan', { date, slot, recipe_id: id, servings: portions });
+        const result = await api('POST', '/api/plan', {
+          date, slot, position, recipe_id: id, servings: portions,
+        });
         await refresh();
         return result.entry;
       }),
@@ -966,14 +1104,17 @@ function buildTools() {
         properties: {
           date: { type: 'string', description: 'ISO date YYYY-MM-DD' },
           slot: { type: 'string', description: `One of: ${slots}` },
+          position: { type: 'integer', description: '0 for the first dish, 1 for the second (default 0)' },
           label: { type: 'string', description: 'Defaults to "No meal"; "Out" is a nice short one' },
         },
         required: ['date'],
         additionalProperties: false,
       },
       readOnly: false,
-      execute: ({ date, slot = defaultSlot(), label }) => run(async () => {
-        const result = await api('POST', '/api/plan', { date, slot, kind: 'off', label });
+      execute: ({ date, slot = defaultSlot(), position = 0, label }) => run(async () => {
+        const result = await api('POST', '/api/plan', {
+          date, slot, position, kind: 'off', label,
+        });
         await refresh();
         return result.entry;
       }),
@@ -981,19 +1122,21 @@ function buildTools() {
     {
       name: 'clearDaySlot',
       title: 'Clear a planned meal',
-      description: 'Remove a hand-set meal from a day and slot. If a weekly default exists for that weekday it will show again.',
+      description: 'Remove a hand-set meal from a day and slot. Pass position to clear only one dish; leave it out to clear the whole slot. If a weekly default exists for that weekday it will show again.',
       inputSchema: {
         type: 'object',
         properties: {
           date: { type: 'string', description: 'ISO date YYYY-MM-DD' },
           slot: { type: 'string', description: `One of: ${slots}` },
+          position: { type: 'integer', description: 'Clear only this dish (0 or 1)' },
         },
         required: ['date'],
         additionalProperties: false,
       },
       readOnly: false,
-      execute: ({ date, slot = defaultSlot() }) => run(async () => {
-        const result = await api('DELETE', `/api/plan/${date}/${slot}`);
+      execute: ({ date, slot = defaultSlot(), position }) => run(async () => {
+        const suffix = position === undefined || position === null ? '' : `/${position}`;
+        const result = await api('DELETE', `/api/plan/${date}/${slot}${suffix}`);
         await refresh();
         return result;
       }),
@@ -1057,21 +1200,22 @@ function buildTools() {
     {
       name: 'setRecipeImage',
       title: 'Attach a reference photo',
-      description: 'Find a photo on Wikimedia for a recipe and store it locally. Optionally pass a search query such as "tomato soup".',
+      description: 'Find a photo on Wikimedia for a recipe and store it locally, or pass an explicit image URL to download instead. Optionally pass a search query such as "tomato soup".',
       inputSchema: {
         type: 'object',
         properties: {
           recipeId: { type: 'integer' },
           recipeName: { type: 'string' },
           query: { type: 'string', description: 'Search terms; defaults to the recipe name' },
+          url: { type: 'string', description: 'Direct http(s) image URL to download instead of searching' },
         },
         additionalProperties: false,
       },
       readOnly: false,
-      execute: async ({ recipeId, recipeName, query }) => {
+      execute: async ({ recipeId, recipeName, query, url }) => {
         try {
           const id = await resolveRecipeId({ recipeId, recipeName });
-          const result = await api('POST', `/api/recipes/${id}/image`, { query });
+          const result = await api('POST', `/api/recipes/${id}/image`, url ? { url } : { query });
           await refresh();
           return okResult(result.recipe.image || 'no photo found');
         } catch (err) {

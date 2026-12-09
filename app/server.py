@@ -41,10 +41,11 @@ import images  # noqa: E402
 from db import Store  # noqa: E402
 from tidy import clean_ingredient, clean_step, split_lines, tidy_text  # noqa: E402
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 BUILD = (os.environ.get("MEALPLANNER_BUILD") or "dev").strip() or "dev"
 MIN_DAYS = 7
 MAX_DAYS = 21
+MAX_MEALS = 2
 SESSION_COOKIE = "mp_session"
 SESSION_SECONDS = 30 * 24 * 3600
 PBKDF2_ROUNDS = 200_000
@@ -188,10 +189,9 @@ def load_config() -> Config:
     return Config(values)
 
 
-def human_date(iso: str, with_year: bool = True) -> str:
+def human_date(iso: str) -> str:
     day = date.fromisoformat(iso)
-    text = f"{WEEKDAY_NAMES[day.weekday()]} {day.day} {MONTHS[day.month - 1]}"
-    return f"{text} {day.year}" if with_year else text
+    return f"{WEEKDAY_NAMES[day.weekday()]} {day.day} {MONTHS[day.month - 1]} {day.year}"
 
 
 class ApiError(Exception):
@@ -490,6 +490,7 @@ class App:
             "planning_days": self.planning_days,
             "min_days": MIN_DAYS,
             "max_days": MAX_DAYS,
+            "max_meals": MAX_MEALS,
             "slots": self.config.slots,
             "weekdays": list(WEEKDAY_NAMES),
             "default_servings": self.config.default_servings,
@@ -551,10 +552,18 @@ class App:
         if recipe is None:
             raise ApiError(404, "recipe not found")
 
+        manual_url = str(request.body.get("url") or "").strip()
         query = str(request.body.get("query") or recipe.get("name") or "").strip()
+        if manual_url and not manual_url.lower().startswith(("http://", "https://")):
+            raise ApiError(400, "url must start with http:// or https://")
+
         try:
-            found = images.find(query)
-            data, extension = images.download(found["url"])
+            if manual_url:
+                data, extension = images.download(manual_url, allow_any=True)
+                found = {"source": manual_url, "credit": "", "license": ""}
+            else:
+                found = images.find(query)
+                data, extension = images.download(found["url"])
         except images.ImageError as exc:
             raise ApiError(502, str(exc))
 
@@ -573,7 +582,7 @@ class App:
                 "source": found.get("source", ""),
                 "credit": found.get("credit", ""),
                 "license": found.get("license", ""),
-                "query": query,
+                "query": "" if manual_url else query,
             },
         )
         return {"recipe": self.store.get_recipe(int(recipe_id))}
@@ -622,24 +631,36 @@ class App:
             "start": first.isoformat(),
             "end": last.isoformat(),
             "slots": self.config.slots,
+            "max_meals": MAX_MEALS,
             "today": date.today().isoformat(),
             "entries": self.store.resolved_plan(
                 first.isoformat(), last.isoformat(), self.config.slots
             ),
         }
 
+    def _check_position(self, raw) -> int:
+        position = _as_int(raw, "position", 0) if raw not in (None, "") else 0
+        if position is None or position >= MAX_MEALS:
+            raise ApiError(400, f"position must be 0..{MAX_MEALS - 1}")
+        return position
+
     def post_plan(self, request) -> dict:
         day = self._check_date(request.body.get("date"))
         slot = self._check_slot(request.body.get("slot") or self.config.slots[0])
         kind = self._kind(request.body.get("kind"))
+        position = self._check_position(request.body.get("position"))
 
         if kind == "off":
-            entry = self.store.assign(day, slot, "off", None, self._off_label(request.body.get("label")), None)
+            entry = self.store.assign(
+                day, slot, "off", None, self._off_label(request.body.get("label")), None, position
+            )
             return {"entry": entry}
 
         recipe = self._resolve_recipe(request.body)
         servings = _as_int(request.body.get("servings"), "servings", 1)
-        entry = self.store.assign(day, slot, "recipe", int(recipe["id"]), "", servings)
+        entry = self.store.assign(
+            day, slot, "recipe", int(recipe["id"]), "", servings, position
+        )
         entry["recipe_name"] = recipe["name"]
         return {"entry": entry}
 
@@ -649,6 +670,14 @@ class App:
         if not self.store.clear(day, slot):
             raise ApiError(404, "nothing planned there")
         return {"cleared": {"date": day, "slot": slot}}
+
+    def delete_plan_position(self, request, day: str, slot: str, position: str):
+        day = self._check_date(day)
+        slot = self._check_slot(slot)
+        index = self._check_position(position)
+        if not self.store.clear_position(day, slot, index):
+            raise ApiError(404, "nothing planned there")
+        return {"cleared": {"date": day, "slot": slot, "position": index}}
 
     def delete_plan_day(self, request, day: str):
         day = self._check_date(day)
@@ -692,13 +721,12 @@ class App:
     # -- export -----------------------------------------------------------
 
     def export_payload(self) -> dict:
-        start, end = self._window_iso()
         return {
             "app": "mealplanner",
             "version": VERSION,
             "exported_at": datetime.now().replace(microsecond=0).isoformat(),
             "recipes": self.store.list_recipes(),
-            "plan": self.store.all_planned(start, end, self.config.slots),
+            "plan": self.store.export_plan(),
             "weekly_defaults": self.store.list_recurring(),
         }
 
@@ -838,9 +866,14 @@ class App:
             slot = str(entry.get("slot") or self.config.slots[0])
             if slot not in self.config.slots:
                 continue
+            position = self._safe_int(entry.get("position")) or 0
+            if not 0 <= position < MAX_MEALS:
+                continue
 
             if str(entry.get("kind") or "recipe") == "off":
-                self.store.assign(day, slot, "off", None, str(entry.get("label") or "No meal"), None)
+                self.store.assign(
+                    day, slot, "off", None, str(entry.get("label") or "No meal"), None, position
+                )
                 plan_count += 1
                 continue
 
@@ -852,7 +885,9 @@ class App:
                 recipe_id = picked["id"] if picked else None
             if not recipe_id:
                 continue
-            self.store.assign(day, slot, "recipe", recipe_id, "", self._safe_int(entry.get("servings")))
+            self.store.assign(
+                day, slot, "recipe", recipe_id, "", self._safe_int(entry.get("servings")), position
+            )
             plan_count += 1
 
         rule_count = 0
@@ -942,7 +977,8 @@ class App:
                 current = entry["date"]
                 lines += ["", f"### {human_date(current)}", ""]
             what = entry["recipe"] if entry["kind"] == "recipe" else entry["label"]
-            lines.append(f"- **{entry['slot'].capitalize()}** — {what}")
+            suffix = " (second)" if entry.get("position") else ""
+            lines.append(f"- **{entry['slot'].capitalize()}**{suffix} — {what}")
 
         rules = self.store.list_recurring()
         if rules:
@@ -997,6 +1033,7 @@ ROUTES: list[tuple[str, re.Pattern, str]] = [
     ("POST", re.compile(r"^/api/plan$"), "plan_assign"),
     ("DELETE", re.compile(r"^/api/plan/(?P<date>\d{4}-\d{2}-\d{2})$"), "plan_clear_day"),
     ("DELETE", re.compile(r"^/api/plan/(?P<date>\d{4}-\d{2}-\d{2})/(?P<slot>[a-z]+)$"), "plan_clear_slot"),
+    ("DELETE", re.compile(r"^/api/plan/(?P<date>\d{4}-\d{2}-\d{2})/(?P<slot>[a-z]+)/(?P<position>\d)$"), "plan_clear_position"),
     ("GET", re.compile(r"^/api/recurring$"), "recurring_list"),
     ("PUT", re.compile(r"^/api/recurring/(?P<weekday>[0-9])/(?P<slot>[a-z]+)$"), "recurring_set"),
     ("DELETE", re.compile(r"^/api/recurring/(?P<weekday>[0-9])/(?P<slot>[a-z]+)$"), "recurring_delete"),
@@ -1024,6 +1061,13 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'self'; img-src 'self' data:; style-src 'self'; "
+            "script-src 'self'; connect-src 'self'; base-uri 'none'; "
+            "form-action 'self'; frame-ancestors 'none'",
+        )
         for key, value in (extra or {}).items():
             self.send_header(key, value)
         self.end_headers()
@@ -1164,7 +1208,7 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         if length <= 0:
             return {}
-        if length > 1_000_000:
+        if length > 8_000_000:
             raise ApiError(413, "request body too large")
         try:
             body = json.loads(self.rfile.read(length).decode("utf-8"))
@@ -1274,7 +1318,6 @@ class Handler(BaseHTTPRequestHandler):
     def handle_settings_save(self, request):
         days = self.app.set_planning_days(request.body.get("planning_days"))
         return {"planning_days": days}
-
     def handle_recipes_list(self, request):
         return self.app.get_recipes(request)
 
@@ -1313,6 +1356,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def handle_plan_clear_slot(self, request, date, slot):
         return self.app.delete_plan_slot(request, date, slot)
+
+    def handle_plan_clear_position(self, request, date, slot, position):
+        return self.app.delete_plan_position(request, date, slot, position)
 
     def handle_recurring_list(self, request):
         return self.app.get_recurring(request)

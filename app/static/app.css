@@ -153,6 +153,29 @@ h2 { font-size: 1rem; }
   box-shadow: inset 3px 0 0 var(--accent);
 }
 
+/* A day with a photo gets it to the left, card indented beside it. */
+.day-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.day-row .day { flex: 1; min-width: 0; }
+.day-row > .today-card { flex: 1; min-width: 0; }
+
+.day-photo {
+  flex: none;
+  width: 56px;
+  height: 56px;
+  border-radius: 12px;
+  object-fit: cover;
+  box-shadow: inset 0 0 0 1px rgba(24, 30, 20, 0.06);
+  background: var(--wash);
+}
+
+.day-photos { display: grid; gap: 6px; }
+
 .day-head {
   display: flex;
   align-items: baseline;
@@ -191,6 +214,23 @@ h2 { font-size: 1rem; }
 }
 
 .slot.single { grid-template-columns: minmax(0, 1fr); }
+.slot.has-action { grid-template-columns: 82px minmax(0, 1fr) auto; }
+.slot.single.has-action { grid-template-columns: minmax(0, 1fr) auto; }
+
+.slot-action {
+  width: 40px;
+  min-height: var(--tap);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--card);
+  color: var(--muted);
+  font: inherit;
+  font-size: 1.15rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.slot-action:hover { border-color: var(--accent-soft); color: var(--accent); }
 
 .slot-name {
   display: flex;
@@ -483,11 +523,15 @@ img.thumb { object-fit: cover; }
 @media (min-width: 700px) {
   .slots { grid-template-columns: repeat(var(--slots, 3), minmax(0, 1fr)); gap: 12px; }
   .slot { grid-template-columns: minmax(0, 1fr); gap: 4px; align-content: start; }
+  .slot.has-action { grid-template-columns: minmax(0, 1fr) auto; }
+  .day .slot-name { grid-column: 1 / -1; }
   .slot-name { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.05em; }
   .pill-text { display: inline; }
   .pill-mark { display: none; }
   .recipe-body { padding-left: 54px; }
   .today-card .slot:not(.single) { grid-template-columns: 82px minmax(0, 1fr); }
+  .today-card .slot.has-action:not(.single) { grid-template-columns: 82px minmax(0, 1fr) auto; }
+  .day-photo { width: 64px; height: 64px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

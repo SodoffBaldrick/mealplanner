@@ -171,9 +171,16 @@ def find(query: str) -> dict:
     raise ImageError(f"no image found for '{cleaned}'{hint}")
 
 
-def download(url: str) -> tuple[bytes, str]:
-    """Fetch image bytes and return (data, extension). Validates type and size."""
-    if not _allowed(url):
+def download(url: str, allow_any: bool = False) -> tuple[bytes, str]:
+    """Fetch image bytes and return (data, extension). Validates type and size.
+
+    allow_any lets the caller fetch a user-supplied URL instead of a Wikimedia
+    one; scheme, content type, magic bytes and the size cap are still enforced.
+    """
+    scheme = urllib.parse.urlparse(url).scheme.lower()
+    if scheme not in ("http", "https"):
+        raise ImageError("image URL must start with http:// or https://")
+    if not allow_any and not _allowed(url):
         raise ImageError("refusing to fetch a URL outside Wikimedia")
 
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})

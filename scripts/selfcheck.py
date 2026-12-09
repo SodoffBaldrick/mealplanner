@@ -30,6 +30,7 @@ def main() -> int:
     config = server.load_config()
     app = server.App(config)
     server.Handler.app = app
+    server.Handler.log_message = lambda *args, **kwargs: None
 
     httpd = server.Server(("127.0.0.1", 0), server.Handler)
     port = httpd.server_address[1]
