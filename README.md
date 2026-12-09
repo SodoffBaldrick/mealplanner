@@ -54,15 +54,15 @@ runs `docker compose`, so point it at a published image.
 
 1. Push this repo to GitHub. The workflow in `.github/workflows/publish.yml`
    runs the test suite, then builds `linux/amd64` and `linux/arm64` images and
-   pushes them to `ghcr.io/<owner>/<repo>` on every push to `main` (and tags
-   `v*`).
-2. Make the package readable: GitHub → your profile → Packages → mealplanner →
-   Package settings → change visibility to **public**. For a private package,
-   log the Dockge host in instead: `docker login ghcr.io` with a PAT that has
+   pushes them to `ghcr.io/sodoffbaldrick/mealplanner` on every push to `main`
+   (and tags `v*`).
+2. Make the package readable: profile → Packages → mealplanner → Package
+   settings → change visibility to **public**. For a private package, log the
+   Dockge host in instead: `docker login ghcr.io` with a PAT that has
    `read:packages`.
-3. In Dockge, create a stack and paste `compose.dockge.yaml`, replacing
-   `OWNER/REPO` with your lowercase `owner/repo` and setting `TZ`, `PUID`,
-   `PGID`.
+3. In Dockge, create a stack and paste `compose.dockge.yaml` as-is — it already
+   points at `ghcr.io/sodoffbaldrick/mealplanner:latest`. Set `TZ`, `PUID` and
+   `PGID` for that host.
 4. Start it. `./data` and `./config` are created next to the stack's compose
    file and persist across updates.
 5. Updating is Dockge's **Pull** / **Update** — a new image replaces the code,

@@ -1,11 +1,12 @@
 # Meant for Dockge (or any host that pulls the published image).
-# Replace OWNER/REPO with your lowercase GitHub path, e.g. ghcr.io/andrew/mealplanner
+# Image is built from https://github.com/SodoffBaldrick/mealplanner — GHCR
+# names are lowercase, so the path is sodoffbaldrick/mealplanner.
 #
 # Paste this into Dockge as a new stack. Dockge keeps the stack in its own
 # folder, so ./data and ./config end up next to this file and survive updates.
 services:
   mealplanner:
-    image: ghcr.io/OWNER/REPO:latest
+    image: ghcr.io/sodoffbaldrick/mealplanner:latest
     container_name: mealplanner
     restart: unless-stopped
     ports:
