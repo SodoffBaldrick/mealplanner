@@ -8,12 +8,10 @@ PUID="${PUID:-1000}"
 PGID="${PGID:-1000}"
 
 if [ "$(id -u)" = "0" ]; then
-    for dir in /data /config; do
-        mkdir -p "$dir"
-        if [ "$(stat -c %u "$dir")" != "$PUID" ]; then
-            chown -R "$PUID:$PGID" "$dir" 2>/dev/null || true
-        fi
-    done
+    mkdir -p /config
+    if [ "$(stat -c %u /config)" != "$PUID" ]; then
+        chown -R "$PUID:$PGID" /config 2>/dev/null || true
+    fi
     exec gosu "$PUID:$PGID" "$@"
 fi
 

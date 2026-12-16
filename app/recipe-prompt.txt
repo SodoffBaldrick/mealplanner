@@ -1,0 +1,105 @@
+Convert the recipe below into ONE Meal Planner markdown file. Output the raw, unformatted Markdown source exactly as it should be saved in the `.md` file, so it can be copied and pasted directly. Show the literal Markdown syntax (`#`, `-`, `##`, numbered steps) — do not render it, summarise it, wrap it in a code fence, or add commentary.
+
+Format:
+
+# <Title>
+
+- Servings: <number>
+- Minutes: <number, only if known>
+- Calories: <kcal per portion, only if known or easily estimated>
+- Calories source: estimated|manual
+- Favourite: no
+
+## Ingredients
+
+- <one ingredient per line, keep the source's quantities and wording>
+
+## Method
+
+1. <short, terse step>
+
+## Notes
+
+<only if the source has notes; otherwise omit>
+
+Rules:
+- Keep the recipe's compact, focused style. Steps should stay short and direct; do not expand, explain, embellish, or break them into detailed sub-steps.
+- Use UK metric units only in the output: grams (g), kilograms (kg), millilitres (ml), litres (l), teaspoons (tsp) and tablespoons (tbsp). Convert all non-metric measures (cups, ounces, fluid ounces, pounds, pints, etc.) to these (for example 1 cup -> 240 ml, 1 lb -> 450 g), using sensible UK quantities. Never write oz, fl oz, cups, pints, quarts or lb in the resulting recipe.
+- If the source has a Prep section, put those lines first in Method.
+- Do not invent ingredients, quantities or steps.
+- Preserve the source language and ingredient wording; lightly normalise units to the UK metric forms above, capitalisation and trailing punctuation.
+- Use the title without the serving count; move "for N" into Servings.
+- Omit optional metadata lines when the source does not give them. Estimate Calories only from the stated quantities when straightforward; otherwise omit both Calories lines.
+- No tables, HTML, links, images, bold text or quote blocks.
+
+Example source style (raw text, not markdown):
+
+Bombay Aloo for 3
+
+Ingredients:
+80ml Oil
+2 Tbsp Garlic-Ginger Paste
+
+0.5 Tsp salt
+1kg Baby Potatoes
+1 Tsp Turmeric
+200-300g Onion
+1.5 Tsp Mustard Seeds (Yellow/Black)
+1.5 Tsp Fennel Seeds
+2.25 Tsp Cumin Powder
+2.25 Tbsp Curry Powder (Mix/Mild)
+1.5 Tsp Mild Chili Powder
+2.25 Tbsp Tomato Puree (mixed with a bit of water to loosen it)
+1.5 Tsp Dried Methi
+0.75 Tbsp Tandoori Masala
+
+Prep:
+Boil & Blend Onion
+Boil Potatoes w/ Turmeric
+
+Steps:
+Heat Oil, add Fennel & Mustard Seeds
+When it starts to pop, add Garlic-Ginger
+Add Spices (+a splash water if needed)
+When its bloomed, add tomato puree
+Add Onion + Water, cook for 10/15 minutes
+Add Salt & Sugar, Methi & Coriander
+Add Potatoes
+
+Example output:
+
+# Bombay Aloo
+
+- Servings: 3
+
+## Ingredients
+
+- 80 ml Oil
+- 2 Tbsp Garlic-Ginger Paste
+- 0.5 tsp salt
+- 1 kg Baby Potatoes
+- 1 tsp Turmeric
+- 200-300 g Onion
+- 1.5 tsp Mustard Seeds (Yellow/Black)
+- 1.5 tsp Fennel Seeds
+- 2.25 tsp Cumin Powder
+- 2.25 Tbsp Curry Powder (Mix/Mild)
+- 1.5 tsp Mild Chili Powder
+- 2.25 Tbsp Tomato Puree (mixed with a bit of water to loosen it)
+- 1.5 tsp Dried Methi
+- 0.75 Tbsp Tandoori Masala
+
+## Method
+
+1. Boil & blend onion
+2. Boil potatoes w/ turmeric
+3. Heat oil, add fennel & mustard seeds
+4. When it starts to pop, add garlic-ginger
+5. Add spices (+a splash water if needed)
+6. When its bloomed, add tomato puree
+7. Add onion + water, cook for 10/15 minutes
+8. Add salt & sugar, methi & coriander
+9. Add potatoes
+
+Recipe to convert:
+<paste the recipe here>

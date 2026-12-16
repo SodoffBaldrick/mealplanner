@@ -36,6 +36,9 @@ function h(tag, props = {}, ...children) {
 }
 
 const option = (value, text) => h('option', { value }, text);
+const recipeUrl = (id, suffix = '') => `/api/recipes/${encodeURIComponent(id)}${suffix}`;
+const looksLikeRecipeMarkdown = (text) => /^##\s+(Ingredients|Method|Steps|Directions|Instructions|Preparation|Notes)\b/im.test(text)
+  || /^[-*]\s*(Servings|Portions|Minutes|Calories|Calories source|Favourite|Favorite)\s*:/im.test(text);
 const cap = (text) => text.charAt(0).toUpperCase() + text.slice(1);
 const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
@@ -126,9 +129,6 @@ function applyMeta() {
   el('#r-slot-field').hidden = meta.slots.length === 1;
   el('#rules-row').classList.toggle('three', meta.slots.length > 1);
   el('#rules-row').classList.toggle('two', meta.slots.length === 1);
-
-  const secured = Boolean(meta.auth && meta.auth.enabled);
-  el('#auth-note').hidden = secured;
 }
 
 /* ----------------------------------------------------------------- plan */
@@ -263,7 +263,7 @@ async function onSlotChange(event) {
     } else if (value.startsWith('off:')) {
       await api('POST', '/api/plan', { date: day, slot, position, kind: 'off', label: value.slice(4) });
     } else {
-      await api('POST', '/api/plan', { date: day, slot, position, recipe_id: Number(value) });
+      await api('POST', '/api/plan', { date: day, slot, position, recipe_id: value });
     }
     await refresh();
   } catch (err) {
@@ -358,10 +358,6 @@ function renderPlan() {
     container.append(photo ? h('div', { class: 'day-row' }, photo, article) : article);
     cursor = new Date(cursor.getFullYear(), cursor.getMonth(), cursor.getDate() + 1);
   }
-}
-
-function maxMeals() {
-  return (state.meta && state.meta.max_meals) || 2;
 }
 
 function dayPhoto(date, entries) {
@@ -482,7 +478,7 @@ function recipeBody(recipe) {
     photoBtn.disabled = true;
     photoBtn.textContent = 'Finding…';
     try {
-      const result = await api('POST', `/api/recipes/${recipe.id}/image`, {});
+      const result = await api('POST', recipeUrl(recipe.id, '/image'), {});
       Object.assign(recipe, result.recipe);
       renderRecipes();
       toast(result.recipe.image ? 'Photo saved' : 'No photo found');
@@ -499,7 +495,7 @@ function recipeBody(recipe) {
     const url = prompt('Image URL (http or https)');
     if (!url) return;
     try {
-      const result = await api('POST', `/api/recipes/${recipe.id}/image`, { url: url.trim() });
+      const result = await api('POST', recipeUrl(recipe.id, '/image'), { url: url.trim() });
       Object.assign(recipe, result.recipe);
       renderRecipes();
       toast('Photo saved');
@@ -513,7 +509,7 @@ function recipeBody(recipe) {
     const removePhoto = h('button', { type: 'button', class: 'btn small' }, 'Remove photo');
     removePhoto.addEventListener('click', async () => {
       try {
-        const result = await api('DELETE', `/api/recipes/${recipe.id}/image`);
+        const result = await api('DELETE', recipeUrl(recipe.id, '/image'));
         Object.assign(recipe, result.recipe);
         renderRecipes();
       } catch (err) { toast(err.message); }
@@ -525,7 +521,7 @@ function recipeBody(recipe) {
   remove.addEventListener('click', async () => {
     if (!confirm(`Delete "${recipe.name}"?`)) return;
     try {
-      await api('DELETE', `/api/recipes/${recipe.id}`);
+      await api('DELETE', recipeUrl(recipe.id));
       state.expanded.delete(recipe.id);
       await refresh();
       toast('Recipe deleted');
@@ -569,7 +565,7 @@ function editForm(recipe) {
     event.preventDefault();
     hint.textContent = 'Saving…';
     try {
-      const result = await api('PUT', `/api/recipes/${recipe.id}`, {
+      const result = await api('PUT', recipeUrl(recipe.id), {
         name: name.value.trim(),
         servings: toNumber(portions),
         minutes: toNumber(minutes),
@@ -591,7 +587,7 @@ function editForm(recipe) {
 
 async function toggleFavorite(recipe) {
   try {
-    const result = await api('PUT', `/api/recipes/${recipe.id}`, { favorite: !recipe.favorite });
+    const result = await api('PUT', recipeUrl(recipe.id), { favorite: !recipe.favorite });
     Object.assign(recipe, result.recipe);
     renderRecipes();
     renderRuleRecipeOptions();
@@ -653,6 +649,8 @@ function numberFrom(selector) {
 async function tidyPaste() {
   const text = el('#paste').value.trim();
   const hint = el('#tidy-hint');
+  const form = el('#add-form');
+  delete form.dataset.markdownParsed;
   if (!text) { hint.textContent = 'Paste something first.'; return; }
 
   const button = el('#tidy');
@@ -660,13 +658,23 @@ async function tidyPaste() {
   try {
     const result = await api('POST', '/api/recipes/tidy', { text });
     const tidy = result.tidy;
+    if (tidy.markdown) form.dataset.markdownParsed = '1';
     if (tidy.name && !el('#f-name').value.trim()) el('#f-name').value = tidy.name;
     if (tidy.servings && !el('#f-portions').value.trim()) el('#f-portions').value = tidy.servings;
+    if (tidy.minutes != null && !el('#f-minutes').value.trim()) el('#f-minutes').value = tidy.minutes;
+    if (tidy.calories != null && !el('#f-calories').value.trim()) el('#f-calories').value = tidy.calories;
+    if (tidy.favorite) el('#f-favorite').checked = true;
     if (tidy.ingredients.length) el('#f-ingredients').value = tidy.ingredients.join('\n');
     if (tidy.steps.length) el('#f-steps').value = tidy.steps.join('\n');
-    hint.textContent = tidy.warnings.length
-      ? tidy.warnings.join(' ')
-      : `Split ${tidy.ingredients.length} ingredients and ${tidy.steps.length} steps.`;
+    const warnings = tidy.warnings || [];
+    if (tidy.markdown) {
+      const summary = `Recipe markdown parsed: ${tidy.ingredients.length} ingredients and ${tidy.steps.length} steps. Save recipe writes it as a .md file.`;
+      hint.textContent = warnings.length ? `${summary} ${warnings.join(' ')}` : summary;
+    } else {
+      hint.textContent = warnings.length
+        ? warnings.join(' ')
+        : `Split ${tidy.ingredients.length} ingredients and ${tidy.steps.length} steps.`;
+    }
   } catch (err) {
     hint.textContent = err.message;
   } finally {
@@ -676,19 +684,36 @@ async function tidyPaste() {
 
 async function submitRecipe(event) {
   event.preventDefault();
-  const button = event.target.querySelector('button[type="submit"]');
+  const form = event.target;
+  const button = form.querySelector('button[type="submit"]');
   const hint = el('#save-hint');
 
-  const body = {
-    name: el('#f-name').value.trim(),
-    servings: numberFrom('#f-portions'),
-    minutes: numberFrom('#f-minutes'),
-    calories: numberFrom('#f-calories'),
-    favorite: el('#f-favorite').checked,
-    ingredients: linesFrom('#f-ingredients'),
-    steps: linesFrom('#f-steps'),
-    text: el('#paste').value.trim() && !el('#f-ingredients').value.trim() ? el('#paste').value.trim() : undefined,
-  };
+  const paste = el('#paste').value.trim();
+  const ingredients = linesFrom('#f-ingredients');
+  const steps = linesFrom('#f-steps');
+  const name = el('#f-name').value.trim();
+  const servings = numberFrom('#f-portions');
+  const minutes = numberFrom('#f-minutes');
+  const calories = numberFrom('#f-calories');
+  const favorite = el('#f-favorite').checked;
+  const untouchedMarkdown = paste && looksLikeRecipeMarkdown(paste)
+    && !ingredients.length && !steps.length && !name
+    && servings === undefined && minutes === undefined && calories === undefined
+    && !favorite && !el('#f-photo-url').value.trim();
+  let body;
+  if (untouchedMarkdown) {
+    body = { text: paste, raw: true };
+  } else {
+    body = { favorite: favorite ? true : undefined };
+    if (name) body.name = name;
+    if (servings !== undefined) body.servings = servings;
+    if (minutes !== undefined) body.minutes = minutes;
+    if (calories !== undefined) body.calories = calories;
+    if (paste) body.text = paste;
+    if (form.dataset.markdownParsed === '1') body.preserve = true;
+    if (ingredients.length) body.ingredients = ingredients;
+    if (steps.length) body.steps = steps;
+  }
 
   button.disabled = true;
   hint.textContent = 'Saving…';
@@ -696,21 +721,22 @@ async function submitRecipe(event) {
     const created = (await api('POST', '/api/recipes', body)).recipe;
     let photoNote = '';
     const photoUrl = el('#f-photo-url').value.trim();
-    if (el('#f-photo').checked) {
+    if (!untouchedMarkdown && el('#f-photo').checked) {
       try {
-        await api('POST', `/api/recipes/${created.id}/image`, {});
+        await api('POST', recipeUrl(created.id, '/image'), {});
       } catch {
         photoNote = ' (no photo found)';
       }
     } else if (photoUrl) {
       try {
-        await api('POST', `/api/recipes/${created.id}/image`, { url: photoUrl });
+        await api('POST', recipeUrl(created.id, '/image'), { url: photoUrl });
       } catch {
         photoNote = ' (photo URL failed)';
       }
     }
 
     event.target.reset();
+    delete form.dataset.markdownParsed;
     el('#photo-url-field').hidden = true;
     el('#add-details').open = false;
     hint.textContent = '';
@@ -728,7 +754,7 @@ async function submitRule(event) {
   const weekday = el('#r-weekday').value;
   const slot = el('#r-slot').value;
   const value = el('#r-recipe').value;
-  const body = value === 'off' ? { kind: 'off', label: 'No meal' } : { recipe_id: Number(value) };
+  const body = value === 'off' ? { kind: 'off', label: 'No meal' } : { recipe_id: value };
   try {
     await api('PUT', `/api/recurring/${weekday}/${slot}`, body);
     await refresh();
@@ -783,68 +809,33 @@ function bindEvents() {
   photoToggle.addEventListener('change', syncPhotoUrl);
   syncPhotoUrl();
 
-  el('#backup-now').addEventListener('click', async () => {    const message = el('#backup-msg');
-    message.textContent = 'Writing…';
+  el('#copy-prompt').addEventListener('click', async () => {
+    const message = el('#copy-prompt-msg');
+    const area = el('#recipe-prompt');
+    const text = area.value;
+    if (!text) { message.textContent = 'Prompt not loaded yet.'; return; }
     try {
-      const result = await api('POST', '/api/backup');
-      await loadBackups();
-      message.textContent = `${result.name} saved.`;
-    } catch (err) {
-      message.textContent = err.message;
-    }
-  });
-
-  el('#import').addEventListener('click', async () => {
-    const message = el('#import-msg');
-    const file = el('#import-file').files[0];
-    if (!file) { message.textContent = 'Choose a JSON file first.'; return; }
-
-    const replace = el('#import-replace').checked;
-    if (replace && !confirm('Replace all recipes, the plan and weekly defaults with this file?')) return;
-
-    message.textContent = 'Reading…';
-    let data;
-    try {
-      data = JSON.parse(await file.text());
+      await navigator.clipboard.writeText(text);
+      message.textContent = 'Copied.';
     } catch {
-      message.textContent = 'That file is not valid JSON.';
-      return;
+      area.focus();
+      area.select();
+      document.execCommand('copy');
+      message.textContent = 'Copied.';
     }
-
-    message.textContent = 'Importing…';
-    try {
-      const result = await api('POST', '/api/import', { mode: replace ? 'replace' : 'merge', data });
-      await refresh();
-      await loadBackups();
-      const bits = [`${result.recipes_added} added`];
-      if (result.recipes_skipped) bits.push(`${result.recipes_skipped} already there`);
-      bits.push(`${result.plan_entries} plan entries`, `${result.weekly_defaults} weekly defaults`);
-      message.textContent = `${bits.join(', ')}.`;
-      toast('Import finished');
-    } catch (err) {
-      message.textContent = err.message;
-    }
+    setTimeout(() => { message.textContent = ''; }, 2000);
   });
 }
 
 /* -------------------------------------------------------------- settings */
 
-async function loadBackups() {
+async function loadRecipePrompt() {
   try {
-    const data = await api('GET', '/api/backups');
-    el('#backup-keep').textContent = String(data.keep);
-    const list = el('#backup-list');
-    list.replaceChildren();
-    for (const backup of data.backups) {
-      const size = `${Math.max(1, Math.round(backup.size / 1024))} KB`;
-      list.append(h('li', {},
-        h('a', { href: `/api/backups/${backup.name}`, download: '' }, backup.name),
-        h('span', { class: 'hint' }, size),
-      ));
-    }
-    el('#backup-empty').hidden = data.backups.length > 0;
-  } catch {
-    /* settings are optional; leave the list empty */
+    const data = await api('GET', '/api/recipe-prompt');
+    el('#recipe-prompt').value = data.prompt || '';
+  } catch (err) {
+    el('#recipe-prompt').value = '';
+    el('#copy-prompt-msg').textContent = err.message;
   }
 }
 
@@ -890,7 +881,7 @@ function weekdayIndex(value) {  if (typeof value === 'number' || /^\d$/.test(Str
 }
 
 async function resolveRecipeId({ recipeId, recipeName }) {
-  if (recipeId) return Number(recipeId);
+  if (recipeId) return String(recipeId);
   if (!recipeName) throw new Error('give recipeId or recipeName');
   const found = await api('GET', `/api/recipes?q=${encodeURIComponent(recipeName)}`);
   const exact = found.recipes.find((r) => r.name.toLowerCase() === String(recipeName).toLowerCase());
@@ -939,14 +930,14 @@ function buildTools() {
       inputSchema: {
         type: 'object',
         properties: {
-          id: { type: 'integer', description: 'Recipe id' },
+          id: { type: 'string', description: 'Recipe id (filename slug)' },
           name: { type: 'string', description: 'Recipe name (exact or partial)' },
         },
         additionalProperties: false,
       },
       readOnly: true,
       execute: ({ id, name }) => run(async () => {
-        if (id) return (await api('GET', `/api/recipes/${id}`)).recipe;
+        if (id) return (await api('GET', recipeUrl(id))).recipe;
         if (!name) throw new Error('give id or name');
         const found = await api('GET', `/api/recipes?q=${encodeURIComponent(name)}`);
         const exact = found.recipes.find((r) => r.name.toLowerCase() === name.toLowerCase());
@@ -1031,7 +1022,7 @@ function buildTools() {
         let photo = null;
         if (input.fetchPhoto) {
           try {
-            photo = (await api('POST', `/api/recipes/${created.id}/image`, {})).recipe.image;
+            photo = (await api('POST', recipeUrl(created.id, '/image'), {})).recipe.image;
           } catch { photo = 'none found'; }
         }
         await refresh();
@@ -1049,7 +1040,7 @@ function buildTools() {
       inputSchema: {
         type: 'object',
         properties: {
-          recipeId: { type: 'integer' },
+          recipeId: { type: 'string' },
           recipeName: { type: 'string', description: 'Use instead of recipeId' },
           kcalPerPortion: { type: ['integer', 'null'], description: 'kcal per portion, or null to clear' },
           estimated: { type: 'boolean', description: 'true when you derived the number yourself (default)' },
@@ -1063,7 +1054,7 @@ function buildTools() {
         const body = clears
           ? { calories: null, calories_source: '' }
           : { calories: kcalPerPortion, calories_source: estimated ? 'estimated' : 'manual' };
-        const result = await api('PUT', `/api/recipes/${id}`, body);
+        const result = await api('PUT', recipeUrl(id), body);
         await refresh();
         return result.recipe;
       }),
@@ -1078,7 +1069,7 @@ function buildTools() {
           date: { type: 'string', description: 'ISO date YYYY-MM-DD' },
           slot: { type: 'string', description: `One of: ${slots}` },
           position: { type: 'integer', description: '0 for the first dish, 1 for the second (default 0)' },
-          recipeId: { type: 'integer' },
+          recipeId: { type: 'string' },
           recipeName: { type: 'string', description: 'Use instead of recipeId' },
           portions: { type: 'integer', description: 'Optional, defaults to the recipe portions' },
         },
@@ -1158,7 +1149,7 @@ function buildTools() {
         properties: {
           weekday: { type: 'string', description: '0-6 with 0 = Monday, or a name like "Friday"' },
           slot: { type: 'string', description: `One of: ${slots}` },
-          recipeId: { type: 'integer' },
+          recipeId: { type: 'string' },
           recipeName: { type: 'string' },
           kind: { type: 'string', enum: ['recipe', 'off'], description: 'Use "off" for No meal' },
           label: { type: 'string' },
@@ -1204,7 +1195,7 @@ function buildTools() {
       inputSchema: {
         type: 'object',
         properties: {
-          recipeId: { type: 'integer' },
+          recipeId: { type: 'string' },
           recipeName: { type: 'string' },
           query: { type: 'string', description: 'Search terms; defaults to the recipe name' },
           url: { type: 'string', description: 'Direct http(s) image URL to download instead of searching' },
@@ -1215,7 +1206,7 @@ function buildTools() {
       execute: async ({ recipeId, recipeName, query, url }) => {
         try {
           const id = await resolveRecipeId({ recipeId, recipeName });
-          const result = await api('POST', `/api/recipes/${id}/image`, url ? { url } : { query });
+          const result = await api('POST', recipeUrl(id, '/image'), url ? { url } : { query });
           await refresh();
           return okResult(result.recipe.image || 'no photo found');
         } catch (err) {
@@ -1261,7 +1252,7 @@ async function bootstrap() {
   }
   openSettingsFromLink();
   window.addEventListener('hashchange', openSettingsFromLink);
-  await loadBackups();
+  await loadRecipePrompt();
   await registerWebMcp();
 }
 

@@ -4,8 +4,9 @@
 Path layout (all overridable, container defaults shown):
 
     /config/config.toml   optional config, auto-created on first run
-    /data/meals.db        the whole database, one SQLite file
-    /data/images/         saved recipe photos
+    /config/plan.md       dated plan and weekly defaults
+    /config/recipes/*.md  one markdown file per recipe
+    /config/images/       saved recipe photos
     /                     the UI and the JSON API
 
 Run locally for testing:
@@ -15,22 +16,17 @@ Run locally for testing:
 
 from __future__ import annotations
 
-import hashlib
-import hmac
 import json
 import mimetypes
 import os
 import re
-import secrets
 import sys
-import threading
-import time
 import traceback
 import tomllib
 from datetime import date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
@@ -38,31 +34,21 @@ STATIC_DIR = BASE_DIR / "static"
 sys.path.insert(0, str(BASE_DIR))
 
 import images  # noqa: E402
-from db import Store  # noqa: E402
+from store import (  # noqa: E402
+    Store,
+    is_recipe_markdown,
+    lint_recipe_markdown,
+    parse_recipe_markdown,
+    slugify,
+)
 from tidy import clean_ingredient, clean_step, split_lines, tidy_text  # noqa: E402
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 BUILD = (os.environ.get("MEALPLANNER_BUILD") or "dev").strip() or "dev"
 MIN_DAYS = 7
 MAX_DAYS = 21
 MAX_MEALS = 2
-SESSION_COOKIE = "mp_session"
-SESSION_SECONDS = 30 * 24 * 3600
-PBKDF2_ROUNDS = 200_000
-MIN_PASSWORD = 4
-LOGIN_ATTEMPTS = 5
-LOGIN_WINDOW = 300
 
-PUBLIC_PATHS = {
-    "/login",
-    "/api/health",
-    "/api/auth/status",
-    "/api/auth/login",
-    "/api/auth/logout",
-}
-PUBLIC_PREFIXES = ("/static/", "/icon-", "/apple-touch-icon", "/favicon", "/manifest.webmanifest")
-
-WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 WEEKDAY_NAMES = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun",
           "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
@@ -70,9 +56,12 @@ MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun",
 CONFIG_HEADER = """\
 # Meal Planner configuration. Restart the container after editing.
 # Environment variables win over this file.
-
-# Where the single SQLite file lives. Photos are saved next to it in images/.
-# Mount this path as a volume.
+#
+# Everything you can edit lives beside this file in the config folder:
+#   plan.md        dated plan and weekly defaults
+#   recipes/*.md   one markdown file per recipe (filename stem is its id)
+#   images/        saved recipe photos
+#   settings.json  generated internal state (planning window)
 """
 
 CONFIG_BODY = """
@@ -90,95 +79,138 @@ slots = ["dinner"]
 # Portions to assume when a recipe does not say.
 default_servings = 2
 
-# How many daily backups to keep in data/backups.
-backup_keep = 7
+# Optional: limit manual "From URL" photo downloads to these host suffixes.
+# Empty allows any http(s) URL (fine on a trusted home network).
+# image_hosts = ["example.com", "images.example.org"]
 """
 
 
-def _toml_string(value: str) -> str:
-    # Literal strings need no escaping, which keeps Windows paths readable.
-    if "'" not in value:
-        return f"'{value}'"
-    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
-
-
-def default_config_text(database: str) -> str:
-    return f"{CONFIG_HEADER}database = {_toml_string(database)}\n{CONFIG_BODY}"
+def default_config_text() -> str:
+    return f"{CONFIG_HEADER}{CONFIG_BODY}"
 
 
 def _defaults() -> dict:
-    # In the container /data exists (the Dockerfile creates it); locally it does
-    # not, so a plain `python app/server.py` writes beside the project instead.
-    in_container = Path("/data").is_dir()
     return {
-        "database": "/data/meals.db" if in_container else str(BASE_DIR.parent / "data" / "meals.db"),
         "host": "0.0.0.0",
         "port": 9019,
         "planning_days": 14,
         "slots": ["dinner"],
         "default_servings": 2,
-        "backup_keep": 7,
+        "image_hosts": [],
     }
 
 
-class Config:
-    def __init__(self, values: dict) -> None:
-        self.database = str(values["database"])
-        self.host = str(values["host"])
-        self.port = int(values["port"])
-        self.planning_days = max(MIN_DAYS, min(MAX_DAYS, int(values["planning_days"])))
-        self.slots = [str(s).strip().lower() for s in values["slots"] if str(s).strip()]
-        self.default_servings = int(values["default_servings"])
-        self.backup_keep = max(1, min(90, int(values.get("backup_keep", 7))))
+def _default_config_path() -> Path:
+    # In the container /config exists (the Dockerfile creates it); locally it
+    # does not, so a plain `python app/server.py` writes beside the project.
+    if Path("/config").is_dir():
+        return Path("/config/config.toml")
+    return BASE_DIR.parent / "config" / "config.toml"
 
-    @property
-    def data_dir(self) -> Path:
-        return Path(self.database).resolve().parent
+
+class ConfigError(ValueError):
+    """A config file value or path that cannot be used."""
+
+
+class Config:
+    def __init__(self, values: dict, config_dir: Path) -> None:
+        self.config_dir = Path(config_dir).resolve()
+        self.host = str(values["host"])
+        try:
+            self.port = int(values["port"])
+            self.planning_days = max(MIN_DAYS, min(MAX_DAYS, int(values["planning_days"])))
+            self.default_servings = int(values["default_servings"])
+        except (TypeError, ValueError) as exc:
+            raise ConfigError(f"port, planning_days and default_servings must be numbers: {exc}") from exc
+        if not 1 <= self.port <= 65535:
+            raise ConfigError("port must be between 1 and 65535")
+        if self.default_servings < 1:
+            raise ConfigError("default_servings must be at least 1")
+
+        raw_slots = values.get("slots")
+        if not isinstance(raw_slots, list):
+            raise ConfigError("slots must be a list of slot names")
+        slots: list[str] = []
+        for raw in raw_slots:
+            slot = str(raw).strip().lower()
+            if not slot:
+                continue
+            if not re.fullmatch(r"[a-z][a-z0-9_-]*", slot):
+                raise ConfigError(
+                    f"invalid slot name '{slot}'; use lowercase letters, digits, '_' or '-'"
+                )
+            if slot not in slots:
+                slots.append(slot)
+        if not slots:
+            raise ConfigError("slots must contain at least one slot name")
+        self.slots = slots
+
+        raw_hosts = values.get("image_hosts") or []
+        if not isinstance(raw_hosts, list):
+            raise ConfigError("image_hosts must be a list of host names")
+        hosts: list[str] = []
+        for raw in raw_hosts:
+            host = str(raw).strip().lower().lstrip(".")
+            if not host:
+                continue
+            if "://" in host or "/" in host or any(ch.isspace() for ch in host):
+                raise ConfigError(f"invalid image host '{raw}'; use host names like 'example.com'")
+            hosts.append(host)
+        self.image_hosts = hosts
 
     @property
     def image_dir(self) -> Path:
-        return self.data_dir / "images"
+        return self.config_dir / "images"
 
     @property
-    def backup_dir(self) -> Path:
-        return self.data_dir / "backups"
+    def recipes_dir(self) -> Path:
+        return self.config_dir / "recipes"
 
 
 def load_config() -> Config:
     values = _defaults()
-    candidates = [
-        os.environ.get("MEALPLANNER_CONFIG"),
-        "/config/config.toml",
-        str(BASE_DIR.parent / "config" / "config.toml"),
-    ]
-    config_path = next((Path(c) for c in candidates if c and Path(c).is_file()), None)
+    fallback = _default_config_path()
+    explicit = os.environ.get("MEALPLANNER_CONFIG")
+    config_path: Path | None = None
+
+    if explicit:
+        config_path = Path(explicit)
+    else:
+        candidates = ["/config/config.toml", str(BASE_DIR.parent / "config" / "config.toml")]
+        config_path = next((Path(c) for c in candidates if Path(c).is_file()), None)
+
+    if config_path is not None and config_path.is_dir():
+        raise ConfigError(
+            f"config path is a directory, expected a TOML file: {config_path}"
+        )
 
     if config_path is None:
-        explicit = os.environ.get("MEALPLANNER_CONFIG")
-        target = Path(explicit) if explicit else Path(
-            candidates[1] if not os.name == "nt" else candidates[2]
-        )
+        config_path = fallback
         try:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(default_config_text(values["database"]), encoding="utf-8")
-            config_path = target
-            print(f"[mealplanner] wrote default config to {target}")
+            config_path.parent.mkdir(parents=True, exist_ok=True)
+            config_path.write_text(default_config_text(), encoding="utf-8")
+            print(f"[mealplanner] wrote default config to {config_path}")
         except OSError as exc:
-            print(f"[mealplanner] could not write default config: {exc}", file=sys.stderr)
+            raise ConfigError(f"could not write default config {config_path}: {exc}") from exc
+    elif not config_path.is_file():
+        try:
+            config_path.parent.mkdir(parents=True, exist_ok=True)
+            config_path.write_text(default_config_text(), encoding="utf-8")
+            print(f"[mealplanner] wrote default config to {config_path}")
+        except OSError as exc:
+            raise ConfigError(f"could not write default config {config_path}: {exc}") from exc
 
-    if config_path is not None:
+    if config_path is not None and config_path.is_file():
         try:
             with config_path.open("rb") as handle:
                 loaded = tomllib.load(handle)
         except (OSError, tomllib.TOMLDecodeError) as exc:
-            print(f"[mealplanner] ignoring {config_path}: {exc}", file=sys.stderr)
-        else:
-            for key, value in loaded.items():
-                if key in values:
-                    values[key] = value
+            raise ConfigError(f"invalid config {config_path}: {exc}") from exc
+        for key, value in loaded.items():
+            if key in values:
+                values[key] = value
 
     for key, env_name in {
-        "database": "MEALPLANNER_DB",
         "host": "MEALPLANNER_HOST",
         "port": "MEALPLANNER_PORT",
         "planning_days": "MEALPLANNER_PLANNING_DAYS",
@@ -186,7 +218,8 @@ def load_config() -> Config:
         if env_name in os.environ:
             values[key] = os.environ[env_name]
 
-    return Config(values)
+    config_dir = config_path.parent if config_path is not None else fallback.parent
+    return Config(values, config_dir)
 
 
 def human_date(iso: str) -> str:
@@ -199,37 +232,6 @@ class ApiError(Exception):
         super().__init__(message)
         self.status = status
         self.message = message
-
-
-class Throttle:
-    """Slow down password guessing: N failures per window, per client address."""
-
-    def __init__(self, limit: int = LOGIN_ATTEMPTS, window: int = LOGIN_WINDOW) -> None:
-        self.limit = limit
-        self.window = window
-        self.failures: dict[str, list[float]] = {}
-
-    def _recent(self, key: str) -> list[float]:
-        now = time.time()
-        recent = [stamp for stamp in self.failures.get(key, []) if now - stamp < self.window]
-        if recent:
-            self.failures[key] = recent
-        else:
-            self.failures.pop(key, None)
-        return recent
-
-    def blocked_for(self, key: str) -> int:
-        recent = self._recent(key)
-        if len(recent) < self.limit:
-            return 0
-        return max(1, int(self.window - (time.time() - recent[0])))
-
-    def record(self, key: str) -> None:
-        self.failures.setdefault(key, []).append(time.time())
-        self._recent(key)
-
-    def clear(self, key: str) -> None:
-        self.failures.pop(key, None)
 
 
 def _as_int(value, field: str, minimum: int = 0) -> int | None:
@@ -253,77 +255,9 @@ def _as_bool(value) -> bool:
 class App:
     def __init__(self, config: Config) -> None:
         self.config = config
-        self.store = Store(config.database)
+        self.store = Store(config.config_dir)
         self.store.init()
-        self.throttle = Throttle()
         config.image_dir.mkdir(parents=True, exist_ok=True)
-
-    # -- auth -------------------------------------------------------------
-
-    def password_hash(self) -> str:
-        return self.store.get_setting("password_hash")
-
-    def auth_enabled(self) -> bool:
-        return bool(self.password_hash())
-
-    def _cookie_secret(self) -> str:
-        secret = self.store.get_setting("cookie_secret")
-        if not secret:
-            secret = secrets.token_hex(32)
-            self.store.set_setting("cookie_secret", secret)
-        return secret
-
-    def set_password(self, password: str) -> None:
-        password = password or ""
-        if len(password) < MIN_PASSWORD:
-            raise ApiError(400, f"password must be at least {MIN_PASSWORD} characters")
-        salt = secrets.token_hex(16)
-        digest = hashlib.pbkdf2_hmac(
-            "sha256", password.encode("utf-8"), salt.encode("utf-8"), PBKDF2_ROUNDS
-        ).hex()
-        self.store.set_setting("password_hash", f"pbkdf2_sha256${PBKDF2_ROUNDS}${salt}${digest}")
-        # A new password logs every existing session out.
-        self.store.set_setting("cookie_secret", secrets.token_hex(32))
-
-    def check_password(self, password: str) -> bool:
-        stored = self.password_hash()
-        if not stored:
-            return False
-        try:
-            algorithm, rounds, salt, digest = stored.split("$")
-        except ValueError:
-            return False
-        if algorithm != "pbkdf2_sha256":
-            return False
-        candidate = hashlib.pbkdf2_hmac(
-            "sha256", (password or "").encode("utf-8"), salt.encode("utf-8"), int(rounds)
-        ).hex()
-        return hmac.compare_digest(candidate, digest)
-
-    def clear_password(self) -> None:
-        self.store.delete_setting("password_hash")
-        self.store.set_setting("cookie_secret", secrets.token_hex(32))
-
-    def make_session(self) -> str:
-        expiry = int(time.time()) + SESSION_SECONDS
-        signature = hmac.new(
-            self._cookie_secret().encode("utf-8"), f"v1|{expiry}".encode("utf-8"), hashlib.sha256
-        ).hexdigest()
-        return f"v1|{expiry}|{signature}"
-
-    def session_valid(self, value: str) -> bool:
-        try:
-            version, expiry, signature = (value or "").split("|")
-        except ValueError:
-            return False
-        if version != "v1" or not expiry.isdigit():
-            return False
-        if int(expiry) < time.time():
-            return False
-        expected = hmac.new(
-            self._cookie_secret().encode("utf-8"), f"v1|{expiry}".encode("utf-8"), hashlib.sha256
-        ).hexdigest()
-        return hmac.compare_digest(signature, expected)
 
     # -- helpers ----------------------------------------------------------
 
@@ -387,12 +321,31 @@ class App:
         payload: dict = dict(base or {})
 
         text = body.get("text")
+        markdown_text = isinstance(text, str) and bool(text.strip()) and is_recipe_markdown(text)
+        preserve_markdown = markdown_text and _as_bool(body.get("preserve"))
         if isinstance(text, str) and text.strip():
-            tidied = tidy_text(text)
-            payload.setdefault("name", tidied["name"])
-            payload.setdefault("servings", tidied["servings"])
-            payload.setdefault("ingredients", tidied["ingredients"])
-            payload.setdefault("steps", tidied["steps"])
+            if markdown_text:
+                parsed = parse_recipe_markdown(text)
+                payload.setdefault("name", parsed["name"])
+                if parsed.get("servings") is not None:
+                    payload.setdefault("servings", parsed["servings"])
+                payload.setdefault("ingredients", parsed["ingredients"])
+                payload.setdefault("steps", parsed["steps"])
+                payload.setdefault("notes", parsed.get("notes") or "")
+                if parsed.get("minutes") is not None:
+                    payload.setdefault("minutes", parsed["minutes"])
+                if parsed.get("calories") is not None:
+                    payload.setdefault("calories", parsed["calories"])
+                    if parsed.get("calories_source"):
+                        payload.setdefault("calories_source", parsed["calories_source"])
+                if parsed.get("favorite"):
+                    payload.setdefault("favorite", True)
+            else:
+                tidied = tidy_text(text)
+                payload.setdefault("name", tidied["name"])
+                payload.setdefault("servings", tidied["servings"])
+                payload.setdefault("ingredients", tidied["ingredients"])
+                payload.setdefault("steps", tidied["steps"])
 
         if "name" in body or not partial:
             payload["name"] = str(body.get("name") or payload.get("name") or "").strip()
@@ -416,9 +369,20 @@ class App:
             payload["favorite"] = _as_bool(body["favorite"])
 
         if "ingredients" in body:
-            payload["ingredients"] = self._clean_list(body["ingredients"], "ingredients")
+            if preserve_markdown:
+                cleaned = split_lines(body["ingredients"])
+            else:
+                cleaned = self._clean_list(body["ingredients"], "ingredients")
+            # Empty form fields must not wipe values parsed from markdown text.
+            if cleaned or not (markdown_text and payload.get("ingredients")):
+                payload["ingredients"] = cleaned
         if "steps" in body:
-            payload["steps"] = self._clean_list(body["steps"], "steps")
+            if preserve_markdown:
+                cleaned = split_lines(body["steps"])
+            else:
+                cleaned = self._clean_list(body["steps"], "steps")
+            if cleaned or not (markdown_text and payload.get("steps")):
+                payload["steps"] = cleaned
 
         payload.setdefault("notes", "")
         payload.setdefault("favorite", False)
@@ -444,10 +408,7 @@ class App:
     def _resolve_recipe(self, body: dict) -> dict:
         raw_id = body.get("recipe_id", body.get("recipeId", body.get("id")))
         if raw_id not in (None, ""):
-            try:
-                recipe = self.store.get_recipe(int(raw_id))
-            except (TypeError, ValueError):
-                raise ApiError(400, "recipe_id must be a number")
+            recipe = self.store.get_recipe(str(raw_id).strip())
             if recipe is None:
                 raise ApiError(404, f"no recipe with id {raw_id}")
             return recipe
@@ -495,7 +456,6 @@ class App:
             "weekdays": list(WEEKDAY_NAMES),
             "default_servings": self.config.default_servings,
             "image_source": "Wikimedia Commons / Wikipedia",
-            "auth": {"enabled": self.auth_enabled()},
         }
 
     # -- recipes ----------------------------------------------------------
@@ -509,46 +469,82 @@ class App:
         return {"query": query, "count": len(recipes), "recipes": recipes}
 
     def post_recipes(self, request) -> tuple[int, dict]:
-        recipe = self.store.create_recipe(self._recipe_payload(request.body))
+        body = request.body
+        text = body.get("text")
+        if _as_bool(body.get("raw")) and isinstance(text, str) and text.strip() and is_recipe_markdown(text):
+            if not re.search(r"(?m)^#\s+\S", text):
+                raise ApiError(400, "name is required (or include a title line in text)")
+            parsed = parse_recipe_markdown(text, str(body.get("name") or "recipe"))
+            if not parsed.get("ingredients") and not parsed.get("steps"):
+                raise ApiError(400, "give ingredients, steps, or text to tidy")
+            recipe = self.store.create_recipe_from_markdown(text, str(body.get("name") or ""))
+            return 201, {"recipe": recipe}
+        recipe = self.store.create_recipe(self._recipe_payload(body))
         return 201, {"recipe": recipe}
 
     def get_recipe(self, request, recipe_id: str) -> dict:
-        recipe = self.store.get_recipe(int(recipe_id))
+        recipe = self.store.get_recipe(recipe_id)
         if recipe is None:
             raise ApiError(404, "recipe not found")
         return {"recipe": recipe}
 
     def put_recipe(self, request, recipe_id: str) -> dict:
-        current = self.store.get_recipe(int(recipe_id))
+        current = self.store.get_recipe(recipe_id)
         if current is None:
             raise ApiError(404, "recipe not found")
         payload = self._recipe_payload(request.body, base=current, partial=True)
-        return {"recipe": self.store.update_recipe(int(recipe_id), payload)}
+        return {"recipe": self.store.update_recipe(recipe_id, payload)}
 
     def delete_recipe(self, request, recipe_id: str) -> dict:
-        recipe = self.store.delete_recipe(int(recipe_id))
+        filename = self.store.image_file(recipe_id)
+        recipe = self.store.delete_recipe(recipe_id)
         if recipe is None:
             raise ApiError(404, "recipe not found")
-        self._remove_image_file(int(recipe_id))
-        return {"deleted": int(recipe_id)}
+        if filename:
+            self._remove_image_file(filename)
+        return {"deleted": recipe["id"]}
 
     def post_tidy(self, request) -> dict:
         text = request.body.get("text")
         if not isinstance(text, str) or not text.strip():
             raise ApiError(400, "text is required")
+        if is_recipe_markdown(text):
+            parsed = parse_recipe_markdown(text, request.body.get("name") or "recipe")
+            warnings = lint_recipe_markdown(text, parsed)
+            slug = slugify(parsed["name"])
+            if slug and self.store.get_recipe(slug) is not None:
+                warnings.append(
+                    f"A recipe with id '{slug}' already exists; saving will create a new id."
+                )
+            return {"tidy": {
+                "name": parsed["name"],
+                "servings": parsed["servings"],
+                "minutes": parsed["minutes"],
+                "calories": parsed["calories"],
+                "calories_source": parsed["calories_source"],
+                "favorite": parsed["favorite"],
+                "ingredients": parsed["ingredients"],
+                "steps": parsed["steps"],
+                "notes": parsed["notes"],
+                "warnings": warnings,
+                "markdown": True,
+            }}
         return {"tidy": tidy_text(text, request.body.get("name"))}
 
     # -- images -----------------------------------------------------------
 
-    def _remove_image_file(self, recipe_id: int) -> None:
-        for candidate in self.config.image_dir.glob(f"{recipe_id}.*"):
-            try:
-                candidate.unlink()
-            except OSError:
-                pass
+    def _remove_image_file(self, filename: str) -> None:
+        if not filename or "/" in filename or "\\" in filename or filename in (".", ".."):
+            return
+        candidate = self.config.image_dir / filename
+        try:
+            candidate.resolve().relative_to(self.config.image_dir.resolve())
+            candidate.unlink()
+        except (ValueError, OSError):
+            pass
 
     def post_image(self, request, recipe_id: str) -> dict:
-        recipe = self.store.get_recipe(int(recipe_id))
+        recipe = self.store.get_recipe(recipe_id)
         if recipe is None:
             raise ApiError(404, "recipe not found")
 
@@ -559,7 +555,9 @@ class App:
 
         try:
             if manual_url:
-                data, extension = images.download(manual_url, allow_any=True)
+                data, extension = images.download(
+                    manual_url, allow_any=True, allowed_hosts=self.config.image_hosts
+                )
                 found = {"source": manual_url, "credit": "", "license": ""}
             else:
                 found = images.find(query)
@@ -567,8 +565,10 @@ class App:
         except images.ImageError as exc:
             raise ApiError(502, str(exc))
 
-        self._remove_image_file(int(recipe_id))
-        filename = f"{recipe_id}.{extension}"
+        previous = self.store.image_file(recipe_id)
+        if previous:
+            self._remove_image_file(previous)
+        filename = f"{recipe['id']}.{extension}"
         target = self.config.image_dir / filename
         try:
             target.write_bytes(data)
@@ -576,7 +576,7 @@ class App:
             raise ApiError(500, f"could not save image: {exc}")
 
         self.store.set_image(
-            int(recipe_id),
+            recipe["id"],
             {
                 "file": filename,
                 "source": found.get("source", ""),
@@ -585,27 +585,32 @@ class App:
                 "query": "" if manual_url else query,
             },
         )
-        return {"recipe": self.store.get_recipe(int(recipe_id))}
+        return {"recipe": self.store.get_recipe(recipe["id"])}
 
     def delete_image(self, request, recipe_id: str) -> dict:
-        recipe = self.store.get_recipe(int(recipe_id))
+        recipe = self.store.get_recipe(recipe_id)
         if recipe is None:
             raise ApiError(404, "recipe not found")
-        self._remove_image_file(int(recipe_id))
+        previous = self.store.image_file(recipe_id)
+        if previous:
+            self._remove_image_file(previous)
         self.store.set_image(
-            int(recipe_id),
+            recipe["id"],
             {"file": "", "source": "", "credit": "", "license": "", "query": ""},
         )
-        return {"recipe": self.store.get_recipe(int(recipe_id))}
+        return {"recipe": self.store.get_recipe(recipe["id"])}
 
     def image_response(self, request, recipe_id: str):
-        filename = self.store.image_file(int(recipe_id))
+        filename = self.store.image_file(recipe_id)
         if not filename:
+            raise ApiError(404, "no image for this recipe")
+        if "/" in filename or "\\" in filename or filename in (".", ".."):
             raise ApiError(404, "no image for this recipe")
         path = self.config.image_dir / filename
         try:
+            path.resolve().relative_to(self.config.image_dir.resolve())
             data = path.read_bytes()
-        except OSError:
+        except (ValueError, OSError):
             raise ApiError(404, "image file missing")
         content_type = mimetypes.guess_type(filename)[0] or "image/jpeg"
         return ("bytes", data, content_type, {"Cache-Control": "no-cache"})
@@ -659,7 +664,7 @@ class App:
         recipe = self._resolve_recipe(request.body)
         servings = _as_int(request.body.get("servings"), "servings", 1)
         entry = self.store.assign(
-            day, slot, "recipe", int(recipe["id"]), "", servings, position
+            day, slot, "recipe", recipe["id"], "", servings, position
         )
         entry["recipe_name"] = recipe["name"]
         return {"entry": entry}
@@ -681,9 +686,8 @@ class App:
 
     def delete_plan_day(self, request, day: str):
         day = self._check_date(day)
-        with self.store.session() as conn:
-            cursor = conn.execute("DELETE FROM plan_entries WHERE date = ?", (day,))
-        return {"cleared": {"date": day, "count": cursor.rowcount}}
+        count = self.store.clear_day(day)
+        return {"cleared": {"date": day, "count": count}}
 
     # -- weekly defaults --------------------------------------------------
 
@@ -705,7 +709,7 @@ class App:
         else:
             recipe = self._resolve_recipe(request.body)
             servings = _as_int(request.body.get("servings"), "servings", 1)
-            rule = self.store.set_recurring(index, slot, "recipe", int(recipe["id"]), "", servings)
+            rule = self.store.set_recurring(index, slot, "recipe", recipe["id"], "", servings)
             rule["recipe_name"] = recipe["name"]
 
         rule["weekday_name"] = WEEKDAY_NAMES[index]
@@ -728,200 +732,6 @@ class App:
             "recipes": self.store.list_recipes(),
             "plan": self.store.export_plan(),
             "weekly_defaults": self.store.list_recurring(),
-        }
-
-    # -- backups ----------------------------------------------------------
-
-    def write_backup(self, force: bool = False) -> dict:
-        directory = self.config.backup_dir
-        directory.mkdir(parents=True, exist_ok=True)
-        name = f"mealplanner-{date.today().isoformat()}.json"
-        target = directory / name
-        if target.exists() and not force:
-            return {"name": name, "written": False}
-
-        body = json.dumps(self.export_payload(), ensure_ascii=False, indent=2)
-        temporary = target.with_suffix(".tmp")
-        temporary.write_text(body, encoding="utf-8")
-        os.replace(temporary, target)
-        self.prune_backups()
-        return {"name": name, "written": True, "size": target.stat().st_size}
-
-    def prune_backups(self) -> None:
-        files = sorted(self.config.backup_dir.glob("mealplanner-*.json"), reverse=True)
-        for stale in files[self.config.backup_keep :]:
-            try:
-                stale.unlink()
-            except OSError:
-                pass
-
-    def list_backups(self) -> list[dict]:
-        directory = self.config.backup_dir
-        if not directory.is_dir():
-            return []
-        items = []
-        for path in sorted(directory.glob("mealplanner-*.json"), reverse=True):
-            try:
-                stat = path.stat()
-            except OSError:
-                continue
-            items.append({
-                "name": path.name,
-                "size": stat.st_size,
-                "modified": datetime.fromtimestamp(stat.st_mtime).replace(microsecond=0).isoformat(),
-            })
-        return items
-
-    def start_backups(self) -> None:
-        """One snapshot a day, kept in the data volume."""
-        try:
-            self.write_backup()
-        except OSError as exc:
-            print(f"[mealplanner] backup failed: {exc}", file=sys.stderr)
-
-        def loop() -> None:
-            while True:
-                time.sleep(3600)
-                try:
-                    self.write_backup()
-                except Exception:  # noqa: BLE001 - keep the thread alive
-                    traceback.print_exc()
-
-        threading.Thread(target=loop, name="backups", daemon=True).start()
-
-    # -- import -----------------------------------------------------------
-
-    @staticmethod
-    def _safe_int(value) -> int | None:
-        try:
-            return int(value)
-        except (TypeError, ValueError):
-            return None
-
-    def post_import(self, request) -> dict:
-        data = request.body.get("data", request.body)
-        if not isinstance(data, dict):
-            raise ApiError(400, "expected an export object")
-        recipes = data.get("recipes")
-        if not isinstance(recipes, list):
-            raise ApiError(400, "that file has no 'recipes' list")
-
-        mode = str(request.body.get("mode") or "merge").strip().lower()
-        if mode not in ("merge", "replace"):
-            raise ApiError(400, "mode must be 'merge' or 'replace'")
-
-        if mode == "replace":
-            self.store.wipe_content()
-            for stale in self.config.image_dir.glob("*"):
-                try:
-                    stale.unlink()
-                except OSError:
-                    pass
-
-        added = skipped = 0
-        id_map: dict[int, int] = {}
-        for item in recipes:
-            if not isinstance(item, dict):
-                continue
-            name = str(item.get("name") or "").strip()
-            if not name:
-                continue
-
-            existing = next(
-                (r for r in self.store.find_by_name(name) if r["name"].lower() == name.lower()),
-                None,
-            )
-            if mode == "merge" and existing:
-                skipped += 1
-                old_id = self._safe_int(item.get("id"))
-                if old_id:
-                    id_map[old_id] = existing["id"]
-                continue
-
-            created = self.store.create_recipe({
-                "name": name,
-                "servings": self._safe_int(item.get("servings")),
-                "minutes": self._safe_int(item.get("minutes")),
-                "calories": self._safe_int(item.get("calories")),
-                "calories_source": str(item.get("calories_source") or ""),
-                "favorite": item.get("favorite"),
-                "ingredients": self._clean_list(item.get("ingredients") or [], "ingredients"),
-                "steps": self._clean_list(item.get("steps") or [], "steps"),
-                "notes": str(item.get("notes") or ""),
-            })
-            added += 1
-            old_id = self._safe_int(item.get("id"))
-            if old_id:
-                id_map[old_id] = created["id"]
-
-        plan_count = 0
-        for entry in data.get("plan") or []:
-            if not isinstance(entry, dict):
-                continue
-            day = str(entry.get("date") or "")
-            try:
-                date.fromisoformat(day)
-            except ValueError:
-                continue
-            slot = str(entry.get("slot") or self.config.slots[0])
-            if slot not in self.config.slots:
-                continue
-            position = self._safe_int(entry.get("position")) or 0
-            if not 0 <= position < MAX_MEALS:
-                continue
-
-            if str(entry.get("kind") or "recipe") == "off":
-                self.store.assign(
-                    day, slot, "off", None, str(entry.get("label") or "No meal"), None, position
-                )
-                plan_count += 1
-                continue
-
-            recipe_id = id_map.get(self._safe_int(entry.get("recipe_id")) or 0)
-            if not recipe_id and entry.get("recipe"):
-                matches = self.store.find_by_name(str(entry["recipe"]))
-                exact = [m for m in matches if m["name"].lower() == str(entry["recipe"]).lower()]
-                picked = (exact or matches or [None])[0]
-                recipe_id = picked["id"] if picked else None
-            if not recipe_id:
-                continue
-            self.store.assign(
-                day, slot, "recipe", recipe_id, "", self._safe_int(entry.get("servings")), position
-            )
-            plan_count += 1
-
-        rule_count = 0
-        for rule in data.get("weekly_defaults") or []:
-            if not isinstance(rule, dict):
-                continue
-            weekday = self._safe_int(rule.get("weekday"))
-            slot = str(rule.get("slot") or "")
-            if weekday is None or not 0 <= weekday <= 6 or slot not in self.config.slots:
-                continue
-
-            if str(rule.get("kind") or "recipe") == "off":
-                self.store.set_recurring(weekday, slot, "off", None,
-                                         str(rule.get("label") or "No meal"), None)
-                rule_count += 1
-                continue
-
-            recipe_id = id_map.get(self._safe_int(rule.get("recipe_id")) or 0)
-            if not recipe_id and rule.get("recipe_name"):
-                matches = self.store.find_by_name(str(rule["recipe_name"]))
-                picked = matches[0] if matches else None
-                recipe_id = picked["id"] if picked else None
-            if not recipe_id:
-                continue
-            self.store.set_recurring(weekday, slot, "recipe", recipe_id, "",
-                                     self._safe_int(rule.get("servings")))
-            rule_count += 1
-
-        return {
-            "mode": mode,
-            "recipes_added": added,
-            "recipes_skipped": skipped,
-            "plan_entries": plan_count,
-            "weekly_defaults": rule_count,
         }
 
     # -- export (downloads) -----------------------------------------------
@@ -1004,8 +814,6 @@ class Request:
 
 ROUTES: list[tuple[str, re.Pattern, str]] = [
     ("GET", re.compile(r"^/$"), "index"),
-    ("GET", re.compile(r"^/login$"), "login_page"),
-    ("GET", re.compile(r"^/admin$"), "admin_page"),
     ("GET", re.compile(r"^/manifest\.webmanifest$"), "manifest"),
     ("GET", re.compile(r"^/icon-(?P<size>\d+)\.png$"), "icon"),
     ("GET", re.compile(r"^/apple-touch-icon\.png$"), "apple_icon"),
@@ -1015,20 +823,16 @@ ROUTES: list[tuple[str, re.Pattern, str]] = [
     ("GET", re.compile(r"^/api/health$"), "health"),
     ("GET", re.compile(r"^/api/meta$"), "meta"),
     ("PUT", re.compile(r"^/api/settings$"), "settings_save"),
-    ("GET", re.compile(r"^/api/auth/status$"), "auth_status"),
-    ("POST", re.compile(r"^/api/auth/login$"), "auth_login"),
-    ("POST", re.compile(r"^/api/auth/logout$"), "auth_logout"),
-    ("POST", re.compile(r"^/api/auth/password/clear$"), "auth_clear"),
-    ("POST", re.compile(r"^/api/auth/password$"), "auth_password"),
+    ("GET", re.compile(r"^/api/recipe-prompt$"), "recipe_prompt"),
     ("GET", re.compile(r"^/api/recipes$"), "recipes_list"),
     ("POST", re.compile(r"^/api/recipes$"), "recipes_create"),
     ("POST", re.compile(r"^/api/recipes/tidy$"), "recipes_tidy"),
-    ("GET", re.compile(r"^/api/recipes/(?P<id>\d+)$"), "recipe_get"),
-    ("PUT", re.compile(r"^/api/recipes/(?P<id>\d+)$"), "recipe_update"),
-    ("DELETE", re.compile(r"^/api/recipes/(?P<id>\d+)$"), "recipe_delete"),
-    ("GET", re.compile(r"^/api/recipes/(?P<id>\d+)/image$"), "recipe_image"),
-    ("POST", re.compile(r"^/api/recipes/(?P<id>\d+)/image$"), "recipe_image_set"),
-    ("DELETE", re.compile(r"^/api/recipes/(?P<id>\d+)/image$"), "recipe_image_delete"),
+    ("GET", re.compile(r"^/api/recipes/(?P<id>[^/]+)$"), "recipe_get"),
+    ("PUT", re.compile(r"^/api/recipes/(?P<id>[^/]+)$"), "recipe_update"),
+    ("DELETE", re.compile(r"^/api/recipes/(?P<id>[^/]+)$"), "recipe_delete"),
+    ("GET", re.compile(r"^/api/recipes/(?P<id>[^/]+)/image$"), "recipe_image"),
+    ("POST", re.compile(r"^/api/recipes/(?P<id>[^/]+)/image$"), "recipe_image_set"),
+    ("DELETE", re.compile(r"^/api/recipes/(?P<id>[^/]+)/image$"), "recipe_image_delete"),
     ("GET", re.compile(r"^/api/plan$"), "plan_get"),
     ("POST", re.compile(r"^/api/plan$"), "plan_assign"),
     ("DELETE", re.compile(r"^/api/plan/(?P<date>\d{4}-\d{2}-\d{2})$"), "plan_clear_day"),
@@ -1039,10 +843,6 @@ ROUTES: list[tuple[str, re.Pattern, str]] = [
     ("DELETE", re.compile(r"^/api/recurring/(?P<weekday>[0-9])/(?P<slot>[a-z]+)$"), "recurring_delete"),
     ("GET", re.compile(r"^/api/export\.json$"), "export_json"),
     ("GET", re.compile(r"^/api/export\.md$"), "export_markdown"),
-    ("GET", re.compile(r"^/api/backups$"), "backups_list"),
-    ("POST", re.compile(r"^/api/backup$"), "backup_now"),
-    ("GET", re.compile(r"^/api/backups/(?P<name>mealplanner-\d{4}-\d{2}-\d{2}\.json)$"), "backup_file"),
-    ("POST", re.compile(r"^/api/import$"), "import_data"),
 ]
 
 
@@ -1105,44 +905,11 @@ class Handler(BaseHTTPRequestHandler):
             guessed += "; charset=utf-8"
         self._send(200, data, guessed, {"ETag": etag, **(headers or {})})
 
-    def _redirect(self, location: str, headers: dict | None = None) -> None:
-        self._send(303, b"", "text/plain; charset=utf-8", {"Location": location, **(headers or {})})
-
-    # -- auth helpers -----------------------------------------------------
-
-    def _cookies(self) -> dict[str, str]:
-        jar: dict[str, str] = {}
-        for part in (self.headers.get("Cookie") or "").split(";"):
-            name, _, value = part.strip().partition("=")
-            if name:
-                jar[name] = value
-        return jar
-
-    def _is_authenticated(self) -> bool:
-        if not self.app.auth_enabled():
-            return True
-        return self.app.session_valid(self._cookies().get(SESSION_COOKIE, ""))
-
-    @staticmethod
-    def _is_public(path: str) -> bool:
-        return path in PUBLIC_PATHS or path.startswith(PUBLIC_PREFIXES)
-
-    @staticmethod
-    def _session_cookie(value: str, max_age: int = SESSION_SECONDS) -> str:
-        bits = [
-            f"{SESSION_COOKIE}={value}",
-            "Path=/",
-            "HttpOnly",
-            "SameSite=Lax",
-            f"Max-Age={max_age}",
-        ]
-        return "; ".join(bits)
-
     # -- dispatch ---------------------------------------------------------
 
     def _handle(self, method: str) -> None:
         parsed = urlparse(self.path)
-        path = parsed.path or "/"
+        path = unquote(parsed.path or "/")
         if len(path) > 1 and path.endswith("/"):
             path = path.rstrip("/")
 
@@ -1150,12 +917,6 @@ class Handler(BaseHTTPRequestHandler):
             # Read the body first so a rejected request cannot leave unread
             # bytes on a keep-alive connection and desync the next one.
             body = self._read_body() if method in ("POST", "PUT") else {}
-
-            if self.app.auth_enabled() and not self._is_public(path) and not self._is_authenticated():
-                if path.startswith("/api/"):
-                    raise ApiError(401, "sign in required")
-                self._redirect("/login")
-                return
 
             request = Request(body, parse_qs(parsed.query))
 
@@ -1190,10 +951,6 @@ class Handler(BaseHTTPRequestHandler):
                 _, data, content_type, headers = result
                 self._send(200, data, content_type, headers)
                 return
-            if kind == "redirect":
-                headers = result[2] if len(result) > 2 else None
-                self._redirect(result[1], headers)
-                return
             if len(result) == 3:
                 status, payload, headers = result
                 self._json(status, payload, headers)
@@ -1223,56 +980,6 @@ class Handler(BaseHTTPRequestHandler):
     def handle_index(self, request):
         self._file(STATIC_DIR / "index.html", "text/html; charset=utf-8", {"Cache-Control": "no-cache"})
         return None
-
-    def handle_login_page(self, request):
-        if not self.app.auth_enabled():
-            return ("redirect", "/?settings=1")
-        if self._is_authenticated():
-            return ("redirect", "/")
-        self._file(STATIC_DIR / "login.html", "text/html; charset=utf-8", {"Cache-Control": "no-cache"})
-        return None
-
-    def handle_admin_page(self, request):
-        if not self._is_authenticated():
-            return ("redirect", "/login")
-        return ("redirect", "/?settings=1")
-
-    def handle_auth_status(self, request):
-        return {"enabled": self.app.auth_enabled(), "authenticated": self._is_authenticated()}
-
-    def handle_auth_login(self, request):
-        if not self.app.auth_enabled():
-            return {"enabled": False, "authenticated": True}
-        address = self.client_address[0]
-        wait = self.app.throttle.blocked_for(address)
-        if wait:
-            raise ApiError(429, f"too many attempts, try again in {wait} seconds")
-        if not self.app.check_password(str(request.body.get("password") or "")):
-            self.app.throttle.record(address)
-            raise ApiError(401, "wrong password")
-        self.app.throttle.clear(address)
-        cookie = self._session_cookie(self.app.make_session())
-        return 200, {"enabled": True, "authenticated": True}, {"Set-Cookie": cookie}
-
-    def handle_auth_logout(self, request):
-        return 200, {"ok": True}, {"Set-Cookie": self._session_cookie("", 0)}
-
-    def handle_auth_password(self, request):
-        if self.app.auth_enabled() and not self.app.check_password(
-            str(request.body.get("current_password") or "")
-        ):
-            raise ApiError(401, "current password is wrong")
-        self.app.set_password(str(request.body.get("new_password") or ""))
-        cookie = self._session_cookie(self.app.make_session())
-        return 200, {"enabled": True}, {"Set-Cookie": cookie}
-
-    def handle_auth_clear(self, request):
-        if not self.app.auth_enabled():
-            raise ApiError(400, "no password is set")
-        if not self.app.check_password(str(request.body.get("current_password") or "")):
-            raise ApiError(401, "current password is wrong")
-        self.app.clear_password()
-        return 200, {"enabled": False}, {"Set-Cookie": self._session_cookie("", 0)}
 
     def handle_manifest(self, request):
         self._send(
@@ -1310,7 +1017,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def handle_health(self, request):
         return {"status": "ok", "version": VERSION, "build": BUILD,
-                "database": self.app.config.database}
+                "storage": str(self.app.config.config_dir)}
 
     def handle_meta(self, request):
         return self.app.get_meta(request)
@@ -1318,6 +1025,14 @@ class Handler(BaseHTTPRequestHandler):
     def handle_settings_save(self, request):
         days = self.app.set_planning_days(request.body.get("planning_days"))
         return {"planning_days": days}
+
+    def handle_recipe_prompt(self, request):
+        try:
+            prompt = (BASE_DIR / "recipe-prompt.txt").read_text(encoding="utf-8")
+        except OSError as exc:
+            raise ApiError(500, f"recipe prompt is missing: {exc}")
+        return {"prompt": prompt}
+
     def handle_recipes_list(self, request):
         return self.app.get_recipes(request)
 
@@ -1389,28 +1104,6 @@ class Handler(BaseHTTPRequestHandler):
         )
         return None
 
-    def handle_backups_list(self, request):
-        return {"backups": self.app.list_backups(), "keep": self.app.config.backup_keep}
-
-    def handle_backup_now(self, request):
-        return self.app.write_backup(force=True)
-
-    def handle_backup_file(self, request, name):
-        path = self.app.config.backup_dir / name
-        try:
-            data = path.read_bytes()
-        except OSError:
-            raise ApiError(404, "no such backup")
-        return (
-            "bytes",
-            data,
-            "application/json; charset=utf-8",
-            {"Content-Disposition": f'attachment; filename="{name}"'},
-        )
-
-    def handle_import_data(self, request):
-        return self.app.post_import(request)
-
     def do_GET(self):
         self._handle("GET")
 
@@ -1459,23 +1152,27 @@ class Server(ThreadingHTTPServer):
 
 
 def main() -> int:
-    config = load_config()
+    try:
+        config = load_config()
+    except ConfigError as exc:
+        print(f"[mealplanner] config error: {exc}", file=sys.stderr)
+        return 1
     try:
         app = App(config)
     except OSError as exc:
-        print(f"[mealplanner] cannot use data directory {config.data_dir}: {exc}", file=sys.stderr)
+        print(f"[mealplanner] cannot use config directory {config.config_dir}: {exc}", file=sys.stderr)
         print(
             "[mealplanner] outside Docker, point it somewhere writable, e.g.\n"
-            "  MEALPLANNER_DB=./data/meals.db python app/server.py",
+            "  MEALPLANNER_CONFIG=./config/config.toml python app/server.py",
             file=sys.stderr,
         )
         return 1
     Handler.app = app
 
     print(f"[mealplanner] {VERSION}")
-    print(f"[mealplanner] database: {config.database}")
+    print(f"[mealplanner] storage:  {config.config_dir}")
+    print(f"[mealplanner] recipes:  {config.recipes_dir}")
     print(f"[mealplanner] images:   {config.image_dir}")
-    print(f"[mealplanner] backups:  {config.backup_dir} (keep {config.backup_keep})")
     print(f"[mealplanner] plan:     {app.planning_days} days, slots: {', '.join(config.slots)}")
     try:
         server = Server((config.host, config.port), Handler)
@@ -1485,7 +1182,6 @@ def main() -> int:
         return 1
 
     server.daemon_threads = True
-    app.start_backups()
     print(f"[mealplanner] listening on http://{config.host}:{config.port}")
     try:
         server.serve_forever()

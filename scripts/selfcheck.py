@@ -19,7 +19,6 @@ sys.path.insert(0, str(ROOT / "app"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
 workspace = pathlib.Path(tempfile.mkdtemp(prefix="mealplanner-"))
-os.environ["MEALPLANNER_DB"] = str(workspace / "meals.db")
 os.environ["MEALPLANNER_CONFIG"] = str(workspace / "config.toml")
 
 import server  # noqa: E402
@@ -34,12 +33,11 @@ def main() -> int:
 
     httpd = server.Server(("127.0.0.1", 0), server.Handler)
     port = httpd.server_address[1]
-    app.start_backups()
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
 
     smoke.BASE = f"http://127.0.0.1:{port}"
-    print(f"selfcheck on port {port}, database {config.database}")
+    print(f"selfcheck on port {port}, storage {config.config_dir}")
     try:
         return smoke.main()
     finally:

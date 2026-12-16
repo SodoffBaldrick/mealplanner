@@ -1,6 +1,5 @@
 # local run output
-data/
-config/config.toml
+config/
 
 # python
 __pycache__/

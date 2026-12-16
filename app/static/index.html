@@ -94,12 +94,12 @@
           <summary>Add a recipe</summary>
           <form id="add-form" class="form">
             <label class="field">
-              <span>Paste a recipe</span>
-              <textarea id="paste" rows="6" placeholder="Tomato soup&#10;&#10;Ingredients&#10;- 1 kg tomatoes&#10;- 1 onion&#10;&#10;Method&#10;1. Soften the onion.&#10;2. Add tomatoes and simmer for 20 minutes."></textarea>
+              <span>Paste a recipe <em>raw text or recipe markdown</em></span>
+              <textarea id="paste" rows="7" placeholder="Tomato soup&#10;&#10;Ingredients&#10;- 1 kg tomatoes&#10;- 1 onion&#10;&#10;Method&#10;1. Soften the onion.&#10;2. Add tomatoes and simmer for 20 minutes.&#10;&#10;Or paste generated markdown:&#10;# Tomato soup&#10;&#10;- Servings: 4&#10;- Minutes: 25&#10;&#10;## Ingredients&#10;- 1 kg tomatoes&#10;&#10;## Method&#10;1. Soften the onion."></textarea>
             </label>
             <div class="row wrap">
               <button class="btn" type="button" id="tidy">Tidy up</button>
-              <span class="hint" id="tidy-hint">Splits ingredients and steps, fixes units and capitals.</span>
+              <span class="hint" id="tidy-hint">Parses raw text or recipe markdown; Save recipe writes the .md file.</span>
             </div>
 
             <label class="field">
@@ -169,50 +169,13 @@
           </div>
 
           <div class="setting">
-            <h3>Backups</h3>
-            <p class="hint">A JSON copy is written to <code>data/backups</code> once a day; the last <span id="backup-keep">7</span> are kept.</p>
+            <h3>Recipe prompt</h3>
+            <p class="hint">Paste this into a remote LLM with a raw recipe, save the reply as <code>config/recipes/&lt;slug&gt;.md</code>, and it appears in the recipe list.</p>
+            <textarea id="recipe-prompt" rows="12" readonly aria-label="Recipe prompt"></textarea>
             <div class="row wrap">
-              <button class="btn small" type="button" id="backup-now">Back up now</button>
-              <span class="hint" id="backup-msg"></span>
+              <button class="btn small primary" type="button" id="copy-prompt">Copy prompt</button>
+              <span class="hint" id="copy-prompt-msg" role="status"></span>
             </div>
-            <ul class="backups" id="backup-list"></ul>
-            <p class="hint" id="backup-empty" hidden>No backups yet.</p>
-          </div>
-
-          <div class="setting">
-            <h3>Import</h3>
-            <p class="hint">Restore a JSON export. Merging keeps what you have and adds missing recipes; replacing clears everything first. Photos are not in the file.</p>
-            <input type="file" id="import-file" accept="application/json,.json" aria-label="Backup file">
-            <label class="check"><input type="checkbox" id="import-replace"> Replace everything</label>
-            <div class="row wrap">
-              <button class="btn small" type="button" id="import">Import</button>
-              <span class="hint" id="import-msg"></span>
-            </div>
-          </div>
-
-          <div class="setting">
-            <h3>Password</h3>
-            <p class="hint" id="state-note">Checking&hellip;</p>
-            <form id="password-form" class="form" autocomplete="on">
-              <label class="field" id="current-field" hidden>
-                <span>Current password</span>
-                <input id="current" type="password" autocomplete="current-password">
-              </label>
-              <label class="field">
-                <span>New password</span>
-                <input id="new" type="password" autocomplete="new-password" minlength="4" required>
-              </label>
-              <label class="field">
-                <span>Repeat new password</span>
-                <input id="repeat" type="password" autocomplete="new-password" required>
-              </label>
-              <div class="row wrap">
-                <button class="btn primary" type="submit">Save password</button>
-                <button class="btn" type="button" id="remove" hidden>Remove password</button>
-                <button class="linkish" type="button" id="logout">Sign out</button>
-              </div>
-              <p class="hint" id="message" role="status"></p>
-            </form>
           </div>
         </details>
       </section>
@@ -220,7 +183,6 @@
 
     <footer class="foot">
       <p>Export everything: <a href="/api/export.json" download>JSON</a> &middot; <a href="/api/export.md" download>Markdown</a></p>
-      <p id="auth-note" hidden>No password set.</p>
       <p class="muted"><a href="#settings">Settings</a></p>
       <p class="muted" id="agent-status">&nbsp;</p>
     </footer>
@@ -228,6 +190,5 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
   <script src="/static/app.js" defer></script>
-  <script src="/static/auth.js" defer></script>
 </body>
 </html>

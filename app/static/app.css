@@ -557,37 +557,6 @@ select:hover, .btn:hover, .icon-btn:hover { border-color: var(--accent-soft); }
   .day:hover { border-color: var(--accent-soft); }
 }
 
-/* ----------------------------------------------------------------- auth */
-
-.auth-page {
-  display: grid;
-  place-items: center;
-  min-height: 100vh;
-  padding: 24px 16px calc(24px + env(safe-area-inset-bottom));
-}
-
-.auth-card {
-  width: 100%;
-  max-width: 360px;
-  padding: 22px;
-  background: var(--card);
-  border: 1px solid var(--line);
-  border-radius: 16px;
-  box-shadow: 0 2px 10px rgba(24, 30, 20, 0.05);
-}
-
-.auth-card h1 {
-  display: flex;
-  align-items: center;
-  font-size: 1.12rem;
-  margin-bottom: 6px;
-}
-
-.auth-card .mark { width: 24px; height: 24px; vertical-align: 0; margin-right: 9px; }
-.auth-card .sub { margin: 0 0 18px; color: var(--muted); font-size: 0.86rem; }
-.auth-card .form { margin-bottom: 14px; }
-.auth-card .hint a { color: var(--accent); }
-
 /* ------------------------------------------------------------- settings */
 
 details.panel {
@@ -612,52 +581,4 @@ details.panel > .setting:last-of-type { margin-bottom: 14px; }
   color: var(--muted);
 }
 
-.setting input[type="file"] {
-  font-size: 0.85rem;
-  padding: 9px;
-}
-
-.setting input[type="file"]::file-selector-button {
-  margin-right: 10px;
-  padding: 7px 12px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--wash);
-  color: var(--ink);
-  font: inherit;
-  font-size: 0.82rem;
-  cursor: pointer;
-}
-
-.setting input[type="file"]::file-selector-button:hover {
-  border-color: var(--accent-soft);
-}
-
-.backups {
-  list-style: none;
-  margin: 10px 0 0;
-  padding: 0;
-  display: grid;
-  gap: 6px;
-  font-size: 0.85rem;
-}
-
-.backups li {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.backups a { color: var(--accent); text-decoration: none; }
-.backups a:hover { text-decoration: underline; }
-
-.linkish {
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--accent);
-  font: inherit;
-  text-decoration: underline;
-  cursor: pointer;
-}
+.setting textarea { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.82rem; }

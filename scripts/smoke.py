@@ -19,33 +19,21 @@ from datetime import date, timedelta
 BASE = (sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:9019").rstrip("/")
 passed: list[str] = []
 failed: list[str] = []
-JAR: dict[str, str] = {}
 
 
-def _harvest(headers) -> None:
-    for header in headers.get_all("Set-Cookie") or []:
-        name, _, rest = header.partition("=")
-        JAR[name.strip()] = rest.split(";", 1)[0]
-
-
-def call(method: str, path: str, body=None, expect=200, jar=None):
+def call(method: str, path: str, body=None, expect=200):
     data = None if body is None else json.dumps(body).encode("utf-8")
     headers = {"Content-Type": "application/json"} if data else {}
-    source = JAR if jar is None else jar
-    if source:
-        headers["Cookie"] = "; ".join(f"{name}={value}" for name, value in source.items())
 
     request = urllib.request.Request(BASE + path, data=data, method=method, headers=headers)
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
             status = response.status
             content_type = response.headers.get("Content-Type", "")
-            _harvest(response.headers)
             payload = response.read()
     except urllib.error.HTTPError as exc:
         status = exc.code
         content_type = exc.headers.get("Content-Type", "")
-        _harvest(exc.headers)
         payload = exc.read()
 
     if status != expect:
@@ -166,6 +154,93 @@ def main() -> int:
         call("POST", "/api/recipes", {}, expect=400)
 
     check("recipe validation", validation)
+
+    def markdown_paste():
+        markdown = f"""# Markdown curry {stamp}
+
+- Servings: 3
+- Minutes: 20
+- Calories: 320
+- Calories source: estimated
+- Favourite: yes
+
+## Ingredients
+
+- 80ml Oil
+- 2 Eggs
+
+## Method
+
+1. Heat oil
+2. Fry eggs
+
+## Notes
+
+Serve hot.
+"""
+        tidied = call("POST", "/api/recipes/tidy", {"text": markdown})["tidy"]
+        expect(tidied.get("markdown") is True, tidied)
+        expect(tidied["name"] == f"Markdown curry {stamp}", tidied)
+        expect(tidied["servings"] == 3 and tidied["minutes"] == 20, tidied)
+        expect(tidied["calories"] == 320 and tidied["calories_source"] == "estimated", tidied)
+        expect(tidied["favorite"] is True, tidied)
+        expect(tidied["ingredients"] == ["80ml Oil", "2 Eggs"], tidied)
+        expect(tidied["steps"] == ["Heat oil", "Fry eggs"], tidied)
+
+        recipe = call("POST", "/api/recipes", {"text": markdown}, expect=201)["recipe"]
+        expect(recipe["name"] == f"Markdown curry {stamp}", recipe)
+        expect(recipe["servings"] == 3 and recipe["minutes"] == 20, recipe)
+        expect(recipe["calories"] == 320 and recipe["calories_source"] == "estimated", recipe)
+        expect(recipe["favorite"] is True, recipe)
+        expect(recipe["ingredients"] == ["80ml Oil", "2 Eggs"], recipe)
+        expect(recipe["steps"] == ["Heat oil", "Fry eggs"], recipe)
+        expect(recipe["notes"] == "Serve hot.", recipe)
+        expect(call("GET", f"/api/recipes/{recipe['id']}")["recipe"]["steps"] == ["Heat oil", "Fry eggs"],
+               "saved markdown recipe did not round-trip")
+
+        # Empty arrays from a form must not wipe values parsed from the pasted text.
+        kept = call("POST", "/api/recipes", {
+            "name": f"Markdown keep {stamp}", "text": markdown,
+            "ingredients": [], "steps": [],
+        }, expect=201)["recipe"]
+        expect(kept["ingredients"] == ["80ml Oil", "2 Eggs"], kept)
+        expect(kept["steps"] == ["Heat oil", "Fry eggs"], kept)
+
+        # Raw markdown save writes the pasted file verbatim.
+        raw_text = markdown.replace("Markdown curry", "Raw markdown curry")
+        raw = call("POST", "/api/recipes", {"text": raw_text, "raw": True}, expect=201)["recipe"]
+        expect(raw["name"] == f"Raw markdown curry {stamp}", raw)
+        expect(raw["ingredients"] == ["80ml Oil", "2 Eggs"], raw)
+
+        # Tidy preview lint warnings + preserve flag keeps exact UK text through save.
+        lint_text = """# Lint dish
+
+- Servings: 2
+- Mystery: value
+
+## Ingredients
+
+- 8 oz cheese
+
+## Method
+
+1. Melt it.
+"""
+        linted = call("POST", "/api/recipes/tidy", {"text": lint_text})["tidy"]
+        expect(any("Non-metric" in w for w in linted["warnings"]), linted)
+        expect(any("Unrecognised metadata" in w for w in linted["warnings"]), linted)
+
+        preserved = call("POST", "/api/recipes", {
+            "text": markdown,
+            "name": f"Preserve test {stamp}",
+            "ingredients": ["80ml Oil", "2 Eggs"],
+            "steps": ["Heat oil", "Fry eggs"],
+            "preserve": True,
+        }, expect=201)["recipe"]
+        expect(preserved["ingredients"] == ["80ml Oil", "2 Eggs"], preserved)
+        expect(preserved["steps"] == ["Heat oil", "Fry eggs"], preserved)
+
+    check("paste recipe markdown and save as .md", markdown_paste)
 
     def update_recipe():
         updated = call("PUT", f"/api/recipes/{created['id']}", {"favorite": False, "minutes": 40})["recipe"]
@@ -434,74 +509,23 @@ def main() -> int:
 
     check("export json and markdown", exports)
 
-    def backups():
-        call("POST", "/api/backup")
-        listing = call("GET", "/api/backups")
-        expect(listing["keep"] >= 1, listing)
-        names = [b["name"] for b in listing["backups"]]
-        expect(names and names[0].startswith("mealplanner-"), names)
+    def recipe_prompt():
+        data = call("GET", "/api/recipe-prompt")
+        prompt = data["prompt"]
+        expect("# Bombay Aloo" in prompt, prompt[:200])
+        expect("## Ingredients" in prompt and "## Method" in prompt, prompt[-300:])
+        expect("UK metric units only" in prompt and "raw, unformatted Markdown source" in prompt, prompt[:500])
+        expect("Recipe to convert:" in prompt, prompt[-120:])
 
-        data = call("GET", f"/api/backups/{names[0]}")
-        expect(data["app"] == "mealplanner", list(data.keys()))
-        expect(any(r["name"] == "Tomato soup" for r in data["recipes"]), "backup has no recipes")
+    check("recipe prompt endpoint", recipe_prompt)
 
-        call("GET", "/api/backups/nope.json", expect=404)
-        call("GET", "/api/backups/mealplanner-2020-01-01.json", expect=404)
+    def removed_endpoints():
+        call("GET", "/api/backups", expect=404)
+        call("POST", "/api/import", {"data": {}}, expect=404)
+        call("GET", "/api/auth/status", expect=404)
+        call("POST", "/api/auth/login", {"password": "x"}, expect=404)
 
-    check("daily backups: write, list, download", backups)
-
-    def import_merge():
-        snapshot = call("GET", "/api/export.json")
-        result = call("POST", "/api/import", {"mode": "merge", "data": snapshot})
-        expect(result["recipes_added"] == 0, result)
-        expect(result["recipes_skipped"] >= 3, result)
-
-        fresh = {
-            "recipes": [{
-                "name": "Imported soup",
-                "ingredients": ["1 leek", "1 potato"],
-                "steps": ["Simmer it"],
-                "servings": 2,
-                "calories": 120,
-                "calories_source": "estimated",
-            }],
-            "plan": [],
-            "weekly_defaults": [],
-        }
-        result = call("POST", "/api/import", {"mode": "merge", "data": fresh})
-        expect(result["recipes_added"] == 1, result)
-        found = call("GET", "/api/recipes?q=Imported")
-        expect(found["count"] == 1, found)
-        expect(found["recipes"][0]["calories_source"] == "estimated", found)
-        expect(found["recipes"][0]["steps"] == ["Simmer it."], found)
-
-        call("POST", "/api/import", {"mode": "merge", "data": {"nope": 1}}, expect=400)
-        call("POST", "/api/import", {"mode": "sideways", "data": fresh}, expect=400)
-
-    check("import: merge adds, skips duplicates, validates", import_merge)
-
-    def import_replace():
-        # Arrange a known plan, then capture it.
-        call("POST", "/api/plan", {"date": meta_box["today"], "recipe_id": created["id"]})
-        call("PUT", "/api/recurring/4/dinner", {"recipe_id": created["id"]})
-        snapshot = call("GET", "/api/export.json")
-        expect(snapshot["plan"], "snapshot has no plan")
-
-        empty = {"recipes": [], "plan": [], "weekly_defaults": []}
-        call("POST", "/api/import", {"mode": "replace", "data": empty})
-        expect(call("GET", "/api/recipes")["count"] == 0, "replace kept recipes")
-        expect(call("GET", "/api/plan")["entries"] == [], "replace kept the plan")
-        expect(call("GET", "/api/recurring")["count"] == 0, "replace kept weekly defaults")
-
-        result = call("POST", "/api/import", {"mode": "replace", "data": snapshot})
-        expect(result["recipes_added"] >= 4, result)
-        expect(result["plan_entries"] >= 1, result)
-        expect(result["weekly_defaults"] >= 1, result)
-        expect(call("GET", "/api/recipes")["count"] >= 4, "restore lost recipes")
-        expect(call("GET", "/api/plan")["entries"], "restore lost the plan")
-        expect(call("GET", "/api/recurring")["count"] >= 1, "restore lost weekly defaults")
-
-    check("import: replace wipes and restores", import_replace)
+    check("backup/import/auth endpoints are gone", removed_endpoints)
 
     def shell():
         page = call("GET", "/").decode("utf-8")
@@ -523,55 +547,6 @@ def main() -> int:
         call("GET", "/nope", expect=404)
 
     check("page, manifest, static assets, 404s", shell)
-
-    def auth_flow():
-        status = call("GET", "/api/auth/status")
-        expect(status["enabled"] is False, status)
-        expect(status["authenticated"] is True, status)
-
-        call("POST", "/api/auth/password", {"new_password": "abc"}, expect=400)
-        call("POST", "/api/auth/password", {"new_password": "hunter22"})
-        JAR.clear()
-
-        status = call("GET", "/api/auth/status")
-        expect(status["enabled"] is True, status)
-        expect(status["authenticated"] is False, status)
-
-        call("GET", "/api/recipes", expect=401)
-        call("GET", "/api/meta", expect=401)
-        call("GET", "/api/health")
-        expect(call("GET", "/api/health")["status"] == "ok", "health should stay public")
-
-        page = call("GET", "/").decode("utf-8")
-        expect('id="login-form"' in page, page[:200])
-
-        call("POST", "/api/auth/login", {"password": "wrong"}, expect=401)
-        call("POST", "/api/auth/login", {"password": "hunter22"})
-        expect(JAR.get("mp_session"), "login did not set a session cookie")
-        expect(call("GET", "/api/recipes")["count"] >= 1, "authenticated read failed")
-
-        before_change = dict(JAR)
-        call("POST", "/api/auth/password", {"current_password": "nope", "new_password": "hunter33"}, expect=401)
-        call("POST", "/api/auth/password", {"current_password": "hunter22", "new_password": "hunter33"})
-        call("GET", "/api/recipes", expect=200)
-        call("GET", "/api/recipes", expect=401, jar=before_change)
-
-        call("POST", "/api/auth/logout")
-        expect(JAR.get("mp_session") == "", f"logout should clear the cookie: {JAR}")
-        call("GET", "/api/recipes", expect=401)
-
-        call("POST", "/api/auth/login", {"password": "hunter33"})
-        call("POST", "/api/auth/password/clear", {"current_password": "wrong"}, expect=401)
-        call("POST", "/api/auth/password/clear", {"current_password": "hunter33"})
-        JAR.clear()
-
-        status = call("GET", "/api/auth/status")
-        expect(status["enabled"] is False, status)
-        expect(status["authenticated"] is True, status)
-        call("GET", "/api/recipes")
-        expect('id="password-form"' in call("GET", "/admin").decode("utf-8"), "admin page broken")
-
-    check("password gate: set, lock, log in, change, clear", auth_flow)
 
     print()
     print(f"{len(passed)} passed, {len(failed)} failed")

@@ -3,7 +3,7 @@
 # names are lowercase, so the path is sodoffbaldrick/mealplanner.
 #
 # Paste this into Dockge as a new stack. Dockge keeps the stack in its own
-# folder, so ./data and ./config end up next to this file and survive updates.
+# folder, so ./config ends up next to this file and survives updates.
 services:
   mealplanner:
     image: ghcr.io/sodoffbaldrick/mealplanner:latest
@@ -14,10 +14,9 @@ services:
     environment:
       # Drives what "today" means for the two-week plan.
       TZ: Europe/Berlin
-      # Owner of ./data and ./config on the host. Match your user's id:
+      # Owner of ./config on the host. Match your user's id:
       #   id -u && id -g
       PUID: "1000"
       PGID: "1000"
     volumes:
-      - ./data:/data
       - ./config:/config

@@ -13,8 +13,8 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends gosu \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --uid 1000 --no-create-home --shell /usr/sbin/nologin app \
-    && mkdir -p /data /config \
-    && chown -R app:app /data /config
+    && mkdir -p /config \
+    && chown -R app:app /config
 
 WORKDIR /srv
 COPY app/ /srv/app/
@@ -23,8 +23,8 @@ RUN chmod 0755 /usr/local/bin/entrypoint
 
 EXPOSE 9019
 
-# /data and /config exist here, so the app defaults to /data/meals.db and
-# writes its config to /config/config.toml on first start. Both are editable.
+# /config exists here, so the app writes its config and markdown files there on
+# first start. Everything is editable and backed up from that one folder.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
     CMD ["python", "-c", "import os,urllib.request,sys; port=os.environ.get('MEALPLANNER_PORT','9019'); sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:'+port+'/api/health', timeout=3).status == 200 else 1)"]
 

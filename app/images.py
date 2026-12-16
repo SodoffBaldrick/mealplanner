@@ -35,6 +35,17 @@ def _allowed(url: str) -> bool:
     return any(host == suffix.lstrip(".") or host.endswith(suffix) for suffix in ALLOWED_SUFFIXES)
 
 
+def _host_allowed(host: str, suffixes: list[str] | tuple[str, ...]) -> bool:
+    host = (host or "").lower()
+    for raw in suffixes:
+        suffix = str(raw).strip().lower().lstrip(".")
+        if not suffix:
+            continue
+        if host == suffix or host.endswith("." + suffix):
+            return True
+    return False
+
+
 def _api(host: str, params: dict) -> dict:
     query = {**params, "format": "json", "formatversion": "2"}
     url = f"https://{host}/w/api.php?{urllib.parse.urlencode(query)}"
@@ -171,17 +182,26 @@ def find(query: str) -> dict:
     raise ImageError(f"no image found for '{cleaned}'{hint}")
 
 
-def download(url: str, allow_any: bool = False) -> tuple[bytes, str]:
+def download(
+    url: str,
+    allow_any: bool = False,
+    allowed_hosts: list[str] | tuple[str, ...] | None = None,
+) -> tuple[bytes, str]:
     """Fetch image bytes and return (data, extension). Validates type and size.
 
     allow_any lets the caller fetch a user-supplied URL instead of a Wikimedia
     one; scheme, content type, magic bytes and the size cap are still enforced.
+    allowed_hosts, when non-empty, restricts a manual URL to those host suffixes.
     """
     scheme = urllib.parse.urlparse(url).scheme.lower()
     if scheme not in ("http", "https"):
         raise ImageError("image URL must start with http:// or https://")
     if not allow_any and not _allowed(url):
         raise ImageError("refusing to fetch a URL outside Wikimedia")
+    if allow_any and allowed_hosts:
+        host = urllib.parse.urlparse(url).hostname or ""
+        if not _host_allowed(host, allowed_hosts):
+            raise ImageError("image URL host is not in image_hosts")
 
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     try:
